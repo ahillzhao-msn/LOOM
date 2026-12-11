@@ -17,6 +17,7 @@ LOOM Bootstrap — 環境自適應初始化器。
 
 from __future__ import annotations
 
+from loom._winflags import NO_WINDOW
 import argparse
 import os
 import shutil
@@ -38,7 +39,7 @@ def detect_hermes() -> dict:
     # Hermes CLI 可用？
     try:
         r = subprocess.run(["hermes", "--version"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW)
         if r.returncode == 0:
             info["available"] = True
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -65,7 +66,7 @@ def detect_hermes() -> dict:
     else:
         try:
             r = subprocess.run(["hermes", "config", "show"],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
             if r.returncode == 0 and r.stdout.strip():
                 import yaml
                 data = yaml.safe_load(r.stdout) or {}
@@ -80,7 +81,7 @@ def detect_hermes() -> dict:
         # 從 hermes 獲取 venv python
         try:
             r = subprocess.run(["hermes", "-z", "which python"],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
             if r.returncode == 0:
                 info["venv_python"] = r.stdout.strip()
         except Exception:
@@ -88,7 +89,7 @@ def detect_hermes() -> dict:
 
         try:
             r = subprocess.run(["hermes", "config", "show"],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
             if r.returncode == 0 and r.stdout.strip():
                 import yaml
                 data = yaml.safe_load(r.stdout) or {}
@@ -116,7 +117,7 @@ def detect_gpu() -> dict:
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total",
                             "--format=csv,noheader,nounits"],
-                           capture_output=True, text=True, timeout=10)
+                           capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
         if r.returncode == 0 and r.stdout.strip():
             lines = r.stdout.strip().split("\n")
             info["devices"] = len(lines)
@@ -134,7 +135,7 @@ def detect_gpu() -> dict:
     # 檢測 CUDA 版本
     try:
         r = subprocess.run(["nvcc", "--version"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, creationflags=NO_WINDOW)
         if r.returncode == 0:
             for line in r.stdout.split("\n"):
                 if "release" in line:
@@ -158,7 +159,7 @@ def detect_llama_server() -> dict:
                 ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                  "--connect-timeout", "1", "--max-time", "2", f"{url}/health"],
                 capture_output=True, text=True, timeout=3,
-            )
+             creationflags=NO_WINDOW)
             if r.stdout.strip().startswith("2"):
                 info["running"] = True
                 info["base_url"] = url
@@ -513,7 +514,7 @@ def register_crons(hermes_available: bool, is_wsl: bool):
             r = subprocess.run(
                 ["hermes", "cron", "list"],
                 capture_output=True, text=True, timeout=10,
-            )
+             creationflags=NO_WINDOW)
             if cron["name"] in r.stdout:
                 print(f"  · Cron '{cron['name']}' already registered")
                 continue
@@ -525,7 +526,7 @@ def register_crons(hermes_available: bool, is_wsl: bool):
                  "--script", cron["script"],
                  ],
                 capture_output=True, text=True, timeout=10,
-            )
+             creationflags=NO_WINDOW)
             if result.returncode == 0:
                 print(f"  ✓ Cron '{cron['name']}': {cron['desc']}")
             else:
@@ -591,7 +592,7 @@ except Exception as e:
         r = subprocess.run(
             ["hermes", "cron", "list"],
             capture_output=True, text=True, timeout=10,
-        )
+         creationflags=NO_WINDOW)
         if "loom-pulse" in r.stdout:
             print("  · Pulse cron already registered")
             return
@@ -603,7 +604,7 @@ except Exception as e:
              "--script", str(script_path),
              ],
             capture_output=True, text=True, timeout=10,
-        )
+         creationflags=NO_WINDOW)
         print(f"  ✓ Pulse cron registered (every 15 min)")
     except Exception as e:
         print(f"  ⚠ Pulse cron failed: {e}")
@@ -642,14 +643,14 @@ def install_into_hermes(hermes_info: dict, project_root: str) -> bool:
         r = subprocess.run(
             pip_args,
             capture_output=True, text=True, timeout=120,
-        )
+         creationflags=NO_WINDOW)
         if r.returncode == 0:
             print(f"  ✓ LOOM installed into Hermes venv: {venv_python}")
             # 驗證導入
             verify = subprocess.run(
                 [venv_python, "-c", "import loom; print(loom.__version__)"],
                 capture_output=True, text=True, timeout=10,
-            )
+             creationflags=NO_WINDOW)
             if verify.returncode == 0:
                 ver = verify.stdout.strip()
                 print(f"  ✓ Verification: import loom -> v{ver}")
@@ -719,7 +720,7 @@ def _install_yicenet_soft(target_python: str = ""):
                 ["git", "clone", "https://github.com/ahillzhao-msn/YiCeNet.git",
                  str(yicenet_dir)],
                 capture_output=True, text=True, timeout=60,
-            )
+             creationflags=NO_WINDOW)
             if r.returncode != 0:
                 print(f"  ⚠ YiCeNet clone failed (soft skip): {r.stderr[:100]}")
                 return
@@ -731,7 +732,7 @@ def _install_yicenet_soft(target_python: str = ""):
             subprocess.run(
                 [sys.executable, "-m", "pip", "install", "-e", str(yicenet_dir)],
                 capture_output=True, text=True, timeout=60,
-            )
+             creationflags=NO_WINDOW)
         except Exception:
             pass
 
@@ -740,7 +741,7 @@ def _install_yicenet_soft(target_python: str = ""):
             cmd += ["--venv", target_python]
         cmd += ["--skip-hermes"]  # Hermes 工具鏈接由 LOOM bootstrap 管理
 
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=NO_WINDOW)
         for line in r.stdout.split("\n"):
             if line.strip() and ("✓" in line or "⚠" in line or "Phase" in line or "Error" in line):
                 print(f"   {line.strip()}")

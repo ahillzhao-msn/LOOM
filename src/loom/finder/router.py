@@ -25,6 +25,7 @@ Router 不選模型——只返回每個子任務的匹配度排序候選列表�
 
 from __future__ import annotations
 
+from loom._winflags import NO_WINDOW
 import json
 import pickle
 import subprocess
@@ -268,7 +269,7 @@ class Router:
             result = subprocess.run(
                 ["hermes", "config", "get", "default_model"],
                 capture_output=True, text=True, timeout=5,
-            )
+             creationflags=NO_WINDOW)
             if result.returncode == 0:
                 name = result.stdout.strip()
                 if name:
@@ -287,7 +288,7 @@ class Router:
                 ["curl", "-s", "--connect-timeout", "3",
                  llama_url],
                 capture_output=True, text=True, timeout=5,
-            )
+             creationflags=NO_WINDOW)
             if r.returncode == 0:
                 data = json.loads(r.stdout) if r.stdout else {}
                 for m in data.get("data", []):

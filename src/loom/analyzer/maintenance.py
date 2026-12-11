@@ -14,6 +14,7 @@ LOOM Analyzer — 任務規劃層。
 
 from __future__ import annotations
 
+from loom._winflags import NO_WINDOW
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -238,7 +239,7 @@ def pulse() -> list[dict]:
         r = subprocess.run(
             [_sys.executable, exe],
             capture_output=True, text=True, timeout=120,
-        )
+         creationflags=NO_WINDOW)
         return [{"status": "ok", "output": r.stdout.strip()}]
     except Exception as e:
         return [{"status": "error", "message": str(e)}]
@@ -283,7 +284,7 @@ def check_backlog_and_signal(silent: bool = False) -> dict:
         result = subprocess.run(
             ["hermes", "backlog", "list", "--json"],
             capture_output=True, text=True, timeout=15,
-        )
+         creationflags=NO_WINDOW)
         if result.returncode != 0:
             return {"status": "hermes_unavailable", "count": 0,
                     "top": None, "signaled": False}

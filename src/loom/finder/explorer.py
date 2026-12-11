@@ -20,6 +20,7 @@ LOOM Finder — 模型發現器（Explorer）。
 
 from __future__ import annotations
 
+from loom._winflags import NO_WINDOW
 import json
 import os
 import pickle
@@ -53,7 +54,7 @@ def _query_llama_models_list(base_url: str) -> list[str]:
         result = subprocess.run(
             ["curl", "-s", llm_url],
             capture_output=True, text=True, timeout=5,
-        )
+         creationflags=NO_WINDOW)
         if result.returncode != 0 or not result.stdout.strip():
             return []
         data = json.loads(result.stdout) if result.stdout else {}
@@ -124,7 +125,7 @@ def _query_provider_models_api(base_url: str,
         result = subprocess.run(
             ["curl", "-s", "--connect-timeout", "5", "--max-time", "8", api_url],
             capture_output=True, text=True, timeout=10,
-        )
+         creationflags=NO_WINDOW)
         if result.returncode != 0 or not result.stdout.strip():
             return None
         data = json.loads(result.stdout)

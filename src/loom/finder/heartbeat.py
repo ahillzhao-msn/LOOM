@@ -19,6 +19,7 @@ Router 同步模式：
 
 from __future__ import annotations
 
+from loom._winflags import NO_WINDOW
 import json
 import subprocess
 import time
@@ -130,7 +131,7 @@ class Heartbeat:
                  "--connect-timeout", "2", "--max-time", "3",
                  health_url],
                 capture_output=True, text=True, timeout=5,
-            )
+             creationflags=NO_WINDOW)
             online = r.stdout.strip().startswith("2")
         except Exception:
             online = False
@@ -152,7 +153,7 @@ class Heartbeat:
                  "-H", "Content-Type: application/json",
                  "-d", payload],
                 capture_output=True, text=True, timeout=10,
-            )
+             creationflags=NO_WINDOW)
             if r2.returncode == 0:
                 data = json.loads(r2.stdout) if r2.stdout else {}
                 usage = data.get("usage", {}) or {}
@@ -264,7 +265,7 @@ def ensure_running():
         result = subprocess.run(
             ["hermes", "cron", "list"],
             capture_output=True, text=True, timeout=10,
-        )
+         creationflags=NO_WINDOW)
         if cron_name in result.stdout:
             print(f"heartbeat: cron '{cron_name}' already registered")
             return
@@ -276,7 +277,7 @@ def ensure_running():
              "--script", "python3 -m loom.finder.heartbeat",
              ],
             capture_output=True, text=True, timeout=10,
-        )
+         creationflags=NO_WINDOW)
         print(f"heartbeat: cron '{cron_name}' registered (every 2 min)")
     except (FileNotFoundError, subprocess.TimeoutExpired, Exception) as e:
         print(f"heartbeat: could not auto-register cron: {e}")
