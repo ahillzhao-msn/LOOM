@@ -50,7 +50,7 @@ LOOM is built on a three-level framework:
 │  │                                    │                      │
 │  │  Director                          │                      │
 │  │  ┌──────────────────────────────┐  │                      │
-│  │  │ recommend(user_input)        │  │                      │
+│  │  │ recommend(query)             │  │                      │
 │  │  │  問: 5W1H decomposition     │  │                      │
 │  │  │  卦: YiCeNet hexagram       │  │                      │
 │  │  │  召: ContextProvider recall │  │                      │
@@ -106,7 +106,7 @@ LOOM is built on a three-level framework:
      ├─ Recall: ContextProvider → RAG + Wiki + Memory/Session/Skill
      └─ EVAL: F1-F5 scoring + hexagram modulation
      │
-3. Recommendation.inject() → Agent context
+3. Recommendation.sections → inject() renders them → Agent context
      │
 4. Agent acts freely
      ├─ Optional: find_partners(briefs) → model suggestions
@@ -227,13 +227,23 @@ See [docs/loom-architecture.md](docs/loom-architecture.md) for the full design a
 The single entry point. Called every turn before the Agent acts.
 
 ```
-recommend(user_input) → Recommendation
-  ├─ 5W1H: {what, why, who, where, when, how}
-  ├─ hexagram: {id, symbol, six_lines, q_value, chain, candidates}
-  ├─ knowledge_items: [ContextItem, ...]
-  ├─ eval_score: EvalScore {tier, f1_scope, f3_freshness, f4_risk}
-  └─ inject() → structured text for agent prompt
+recommend(query, *, embedding=None, filters=None) → Recommendation
+  ├─ sections: [{kind: 5w1h | hexagram | knowledge | strategy, ...}]  (source of truth)
+  ├─ knowledge_items: [{source, content, score, domain, title}, ...]
+  ├─ embedding: query vector, computed at most once per turn
+  ├─ eval_score: EvalScore {tier, f1_scope, f3_freshness, f4_risk}  (not injected)
+  └─ inject() → renders sections to text, bounded by max_chars
 ```
+
+`sections` snapshot the session's hexagram chain and strategy when `recommend()`
+runs, so `inject()` has no side effects and reads no global state.
+
+Filters are applied in this order: `exclude_sources` (sources are not queried) →
+content-hash dedup → `hub_penalty` and re-ranking → top 10 → `min_margin`
+(abstain on the whole knowledge section; measured over RAG and Wiki scores,
+top-1 against top-`retrieval.top_k`) → `min_score`. `chain_len` limits the
+hexagram chain and `max_chars` the rendered text. Every filter is off by
+default; unknown keys raise `ValueError`.
 
 #### 5W1H Decomposition
 
@@ -266,11 +276,10 @@ Multi-source recall using the same embedding model (bge-small 384d) across all s
 |--------|-------------|-------|----------|
 | RAG (ChromaDB) | Cosine similarity | Top-8 | Primary channel |
 | Wiki | Cosine similarity (domain-filtered) | Top-4 | Same store |
-| Memory | Hermes CLI query + embedding | Top-3 | Read-only |
-| Sessions | Hermes CLI query + embedding | Top-3 | Read-only |
-| Skills | Hermes CLI query + embedding | Top-3 | Read-only |
+| Sessions | Hermes CLI session search | Top-3 | Read-only |
 
-LOOM only manages RAG + Wiki. Memory, Sessions, and Skills are Agent-managed — LOOM queries them in read-only mode and includes the query embedding vector so the Agent can do its own matching.
+LOOM only manages RAG + Wiki. Sessions are Agent-managed — LOOM queries them in
+read-only mode and returns nothing from them when the CLI is unavailable.
 
 #### EVAL Scoring
 
@@ -415,7 +424,7 @@ Offline KB health check (weekly cron):
 
 ```
 RAGEngine.query(question, top_k, domain, soft=True)
-  → VectorStore.search() → cosine similarity ranking
+  → VectorStore.search() → similarity ranking, unique by content hash
   → soft=True: multi-domain expansion when boundary confidence is low
   → Returns: [{content, score, metadata, domain, level, type}, ...]
 ```
@@ -425,13 +434,25 @@ RAGEngine.query(question, top_k, domain, soft=True)
 Pre-EVAL multi-source recall. All sources use the same bge-small embedding model:
 
 ```
-ContextProvider.recall(query, hexagram_id, domain_hint)
-  → get embedding(query)
-  → RAG: VectorStore.search(top_k=8)
-  → Wiki: VectorStore.search(top_k=4, where={domain: "WIKI"})
+ContextProvider.recall(query, hexagram_id, domain_hint, embedding, exclude_sources)
+  → embed query once (skipped when the caller passes embedding)
+  → RAG: VectorStore.search(top_k=8, embedding=...)
+  → Wiki: VectorStore.search(top_k=4, where={domain: "WIKI"}, embedding=...)
   → Agent sources: Hermes CLI session search
   → ContextBundle → sorted by score
 ```
+
+**Deduplication.** `search()` returns each distinct document once, keeping the
+best score, and only then cuts to `top_k`. If copies of one chunk fill the first
+window (`top_k × 4`), it scans windows of 256, 4096 and 8192 candidates reading
+distances only, then loads documents for one candidate per distinct distance. It
+can return fewer than `top_k` when the index yields no more distinct text.
+
+**Large collections.** `count_by_domain()`, `get_all()`, `get_by_domain()` and
+`list_domains()` read in pages of 5,000 rows to stay under SQLite's variable limit.
+
+**Imports.** `import loom` sets the Hugging Face offline variables;
+`chromadb`, `torch` and `sentence-transformers` are imported on first use.
 
 ### 7.3 Classification
 

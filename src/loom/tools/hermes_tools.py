@@ -74,7 +74,7 @@ def loom_recommend(user_input: str) -> str:
     try:
         from loom.recommend import recommend
 
-        rec = recommend(user_input=user_input)
+        rec = recommend(user_input)
         eval_dict = {}
         if rec.eval_score:
             eval_dict = {

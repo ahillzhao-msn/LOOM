@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 
 from loom.config import get_config
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 _model: SentenceTransformer | None = None
 
@@ -16,6 +19,8 @@ def get_model() -> SentenceTransformer:
     """返回嵌入模型单例。首次调用时加载。自动检测 CUDA GPU。"""
     global _model
     if _model is None:
+        from sentence_transformers import SentenceTransformer  # deferred: pulls torch
+
         cfg = get_config()
         _model = SentenceTransformer(cfg.embedding_model)
         try:

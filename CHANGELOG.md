@@ -1,5 +1,22 @@
 # LOOM Changelog
 
+## Unreleased — P1 daemon contract
+
+### Changes
+
+- `recommend(query, *, embedding=None, filters=None)` returns structured `sections`; `inject()` only renders them. The first parameter was renamed from `user_input` to `query`.
+- Filters: `min_score`, `exclude_sources`, `max_chars`, `chain_len`, `min_margin`, `hub_penalty`. All are off by default.
+- One query embedding per turn (previously four), reusable by the caller.
+- Search results are unique by document content before `top_k` is applied.
+- The `memory_hint` vector dump and the EVAL block are no longer injected.
+- `import loom` sets the Hugging Face offline variables; `chromadb`, `torch` and `sentence-transformers` load on first use.
+- OpenTelemetry packages are constrained to one release family (`constraints.txt`, `[tool.uv]`).
+
+### Fixes
+
+- `VectorStore.count_by_domain()`, `get_all()` and `get_by_domain()` no longer fail with `too many SQL variables` on large collections (reads are paged).
+- Recall failures are logged as warnings instead of being silently ignored.
+
 ## v4.1.0 (2026-06-01) — Archive: KAFED Legacy Cleanup
 
 ### Cleanup

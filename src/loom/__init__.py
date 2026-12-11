@@ -9,7 +9,15 @@ Install from PyPI-compatible release:
 """
 
 
+import os
+
 __version__ = "4.2.0"
+
+# Set before any Hugging Face library is imported: online revision checks
+# stall model loading for tens of seconds. Export HF_HUB_OFFLINE=0 to download.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("TQDM_DISABLE", "1")
 
 # ── 公開 API ──
 from loom.recommend import recommend, Recommendation

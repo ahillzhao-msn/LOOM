@@ -8,18 +8,20 @@ Agent 每輪開始前調用 recommend()，將結果注入上下文後自由行�
 
 from __future__ import annotations
 
+import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
+from loom.config import get_config
 from loom.manager.shuttle import Shuttle, step
 from loom.eval import EvalScorer, EvalScore
 from loom.hexagram import (
-    hexagram_display, hexagram_chain, hexagram_chain_compact,
-    hexagram_symbol, hexagram_six_lines,
+    hexagram_display, hexagram_judgment, hexagram_symbol, hexagram_six_lines,
 )
 
-
+logger = logging.getLogger("loom.recommend")
 
 # ── 全域輔助 ────────────────────────────────────
 
@@ -83,12 +85,9 @@ class FiveWOneH:
 
 @dataclass
 class Recommendation:
-    """LOOM 對 Agent 的決策建議包裹。
+    """Decision material for one agent turn.
 
-    Agent 收到這個後自行決定：
-    - 是否拆子任務
-    - 是否調用 loom_find_partners 匹配模型
-    - 用什麼工具
+    ``sections`` is the source of truth; :meth:`inject` only renders it.
     """
 
     user_input: str
@@ -96,130 +95,189 @@ class Recommendation:
     hexagram: dict = field(default_factory=dict)
     knowledge_items: list[dict] = field(default_factory=list)
     eval_score: Optional[EvalScore] = None
+    sections: list[dict] = field(default_factory=list)
+    embedding: list[float] = field(default_factory=list)  # reusable by the caller
+    max_chars: int | None = None
 
     def inject(self) -> str:
-        """生成注入 Agent 上下文的結構化文字區塊。"""
-        parts = ["══════ LOOM 決策素材 ══════", ""]
-
-        # ── 5W1H ──
-        if not self.five_w_one_h.is_empty():
-            parts.append("▎5W1H 問題分解:")
-            parts.append(self.five_w_one_h.describe())
-            parts.append("")
-
-        # ── 卦象 ──
-        h = self.hexagram
-        if h and h.get("id", 0) > 0:
-            hid = h["id"]
-            parts.append(f"▎卦: {hexagram_display(hid)}")
-            # 卦鏈（若有）
-            chain_ids = h.get("chain", [])
-            if len(chain_ids) > 1:
-                parts.append(f"  卦鏈: {hexagram_chain_compact(chain_ids)}")
-            # 候選（若有）
-            candidates = h.get("candidates", [])
-            if candidates:
-                cand_strs = []
-                for c in candidates[:4]:
-                    cid = c.get("id", c) if isinstance(c, dict) else c
-                    cand_strs.append(hexagram_symbol(cid))
-                if cand_strs:
-                    parts.append(f"  候選: {' '.join(cand_strs)}")
-            # 卦链判词（从 session 取跨轮径象 + 策略模式）
-            try:
-                from loom.manager.client import manager as _mgr
-                from loom.manager.shuttle import Shuttle
-                from yicenet.display import hexagram_symbol as _sym
-                _ses = _mgr.active_session
-                if _ses and _ses.turns:
-                    _ids = [t.hexagram.get("id", 0) for t in _ses.turns
-                            if t.hexagram and t.hexagram.get("id", 0) > 0]
-                    if len(_ids) >= 2:
-                        _st = Shuttle.hexagram_strategy()
-                        _named = []
-                        for _hid in _ids:
-                            _symb = _sym(_hid + 1)
-                            _n = hexagram_display(_hid) or ""
-                            _named.append(f"{_symb} {_n}" if _n else _symb)
-                        _chain = " → ".join(_named)
-                        _tag = f" · {_st.get('pattern', '')}" if _st.get('pattern') else ""
-                        _judge = f"\n  判: {_st.get('reason', '')}" if _st.get('reason') else ""
-                        parts.append(f"  卦链: {_chain}{_tag}{_judge}")
-            except Exception:
-                pass
-            # 卦辞（周易原文判语）
-            try:
-                from loom.hexagram import hexagram_judgment
-                _j = hexagram_judgment(hid)
-                if _j:
-                    parts.append(f"  判: {_j}")
-            except Exception:
-                pass
-            parts.append("")
-
-        # ── 知識 ──
-        if self.knowledge_items:
-            parts.append(f"▎知識召回: {len(self.knowledge_items)} 條")
-            for item in self.knowledge_items[:7]:
-                src = item.get("source", "?")
-                score = item.get("score", 0)
-                content = item.get("content", "")[:200]
-                parts.append(f"  [{src}] score={score:.3f}  {content}")
-            parts.append("")
-
-        # ── EVAL ──
-        if self.eval_score:
-            parts.append(f"▎難度: Tier {self.eval_score.tier}  Score={self.eval_score.score}")
-            parts.append(f"  範圍={self.eval_score.f1_scope.name}  "
-                         f"新鮮={self.eval_score.f3_freshness.name}  "
-                         f"風險={self.eval_score.f4_risk.name}")
-            parts.append("")
-
-        # ── 策略脉冲（基于卦链模式自适应）──
-        try:
-            from loom.manager.shuttle import Shuttle
-            st = Shuttle.hexagram_strategy()
-            if st.get("mode"):
-                emoji = {"concise": "⚡", "thorough": "🔍", "reset": "🔄"}.get(st["mode"], "▸")
-                parts.append(f"▎策略: {emoji} {st['mode']}  — {st.get('reason', '')}")
-                parts.append("")
-        except Exception:
-            pass
-
-        parts.append("══════════════════════════════")
-        return "\n".join(parts)
+        """Render ``sections`` to prompt text, at most ``max_chars`` long."""
+        by_kind = {s["kind"]: s for s in self.sections}
+        items = by_kind.get("knowledge", {}).get("items", [])
+        shown = min(len(items), 7)
+        text = _render(by_kind, items[:shown])
+        if self.max_chars is None:
+            return text
+        # Over budget: drop the lowest-ranked knowledge items first.
+        while len(text) > self.max_chars and shown:
+            shown -= 1
+            text = _render(by_kind, items[:shown])
+        return text[:max(self.max_chars, 0)]
 
 
-def recommend(user_input: str) -> Recommendation:
-    """问(5W1H) → 卦 → 召 → 评。四步强制，为 Agent 提供决策素材。"""
+def _render(by_kind: dict[str, dict], items: list[dict]) -> str:
+    parts = ["══════ LOOM 決策素材 ══════", ""]
+
+    w5 = by_kind.get("5w1h")
+    if w5:
+        parts.append("▎5W1H 問題分解:")
+        parts.append(FiveWOneH(**w5["fields"]).describe())
+        parts.append("")
+
+    h = by_kind.get("hexagram")
+    if h:
+        parts.append(f"▎卦: {h['name']}")
+        if h["candidates"]:
+            parts.append(f"  候選: {' '.join(hexagram_symbol(c) for c in h['candidates'])}")
+        if len(h["chain_labels"]) > 1:
+            tag = f" · {h['pattern']}" if h["pattern"] else ""
+            judge = f"\n  判: {h['advice']}" if h["advice"] else ""
+            parts.append(f"  卦链: {' → '.join(h['chain_labels'])}{tag}{judge}")
+        if h["judgment"]:
+            parts.append(f"  判: {h['judgment']}")
+        parts.append("")
+
+    if items:
+        parts.append(f"▎知識召回: {len(items)} 條")
+        for item in items:
+            parts.append(f"  [{item['source']}] score={item['score']:.3f}  {item['text'][:200]}")
+        parts.append("")
+
+    st = by_kind.get("strategy")
+    if st:
+        emoji = {"concise": "⚡", "thorough": "🔍", "reset": "🔄"}.get(st["mode"], "▸")
+        parts.append(f"▎策略: {emoji} {st['mode']}  — {st['reason']}")
+        parts.append("")
+
+    parts.append("══════════════════════════════")
+    return "\n".join(parts)
+
+
+def _build_sections(w5: FiveWOneH, hexagram: dict, knowledge: list[dict],
+                    chain_len: int | None) -> list[dict]:
+    """Snapshot everything the renderer needs, including session state."""
+    sections: list[dict] = []
+    if not w5.is_empty():
+        sections.append({"kind": "5w1h", "source": "rules", "fields": asdict(w5)})
+
+    strategy = Shuttle.hexagram_strategy()
+    hid = hexagram.get("id", 0) if hexagram else 0
+    if hid > 0:
+        chain, labels = _hexagram_chain_snapshot(chain_len)
+        sections.append({
+            "kind": "hexagram",
+            "source": "yicenet",
+            "score": hexagram.get("q_value", 0.5),
+            "id": hid,
+            "name": hexagram_display(hid),
+            "candidates": [c.get("id", 0) if isinstance(c, dict) else c
+                           for c in hexagram.get("candidates", [])[:4]],
+            "chain": chain,
+            "chain_labels": labels,
+            "pattern": strategy.get("pattern", ""),
+            "advice": strategy.get("reason", ""),
+            "judgment": hexagram_judgment(hid) or "",
+        })
+
+    if knowledge:
+        sections.append({"kind": "knowledge", "items": [
+            {"source": i["source"], "score": i["score"], "text": i["content"],
+             "ref": i.get("title", ""), "domain": i.get("domain", "")}
+            for i in knowledge
+        ]})
+
+    if strategy.get("mode"):
+        sections.append({"kind": "strategy", "source": "shuttle",
+                         "mode": strategy["mode"],
+                         "reason": strategy.get("reason", "")})
+    return sections
+
+
+def _hexagram_chain_snapshot(chain_len: int | None) -> tuple[list[int], list[str]]:
+    """Return the last ``chain_len`` hexagrams of the active session."""
+    from loom.manager.client import manager
+
+    session = manager.active_session
+    ids = [h for h in session.hexagram_ids if h > 0] if session else []
+    if chain_len is not None:
+        ids = ids[-chain_len:] if chain_len > 0 else []
+    try:
+        from yicenet.display import hexagram_symbol as symbol
+        labels = [f"{symbol(h + 1)} {hexagram_display(h) or ''}".rstrip() for h in ids]
+    except Exception:
+        labels = [hexagram_display(h) or f"#{h}" for h in ids]
+    return ids, labels
+
+
+_FILTER_KEYS = frozenset({
+    "min_score", "exclude_sources", "max_chars", "chain_len",
+    "min_margin", "hub_penalty",
+})
+
+
+def recommend(query: str, *, embedding: Sequence[float] | None = None,
+              filters: Mapping[str, Any] | None = None) -> Recommendation:
+    """5W1H → hexagram → recall → EVAL: build structured decision material.
+
+    Args:
+        query: the user's input for this turn.
+        embedding: vector of ``query`` from the configured embedding model.
+            Computed here (once) when omitted.
+        filters: optional; every key defaults to "no filtering".
+            min_score (float): drop knowledge items scoring below it.
+            exclude_sources (iterable of str): "rag", "wiki", "session".
+            max_chars (int): upper bound on the ``inject()`` text length.
+            chain_len (int): show only the last N hexagrams of the chain.
+            min_margin (float): drop the whole knowledge section when the
+                top-1 and top-k-th vector scores differ by less than this.
+            hub_penalty (callable): item dict -> float subtracted from score.
+
+    Raises:
+        ValueError: unknown filter key or wrong embedding dimension.
+    """
+    filters = dict(filters or {})
+    unknown = set(filters) - _FILTER_KEYS
+    if unknown:
+        raise ValueError(f"unknown filters: {sorted(unknown)}")
+    vector = None
+    if embedding is not None:
+        vector = [float(x) for x in embedding]
+        dim = get_config().embedding_dim
+        if len(vector) != dim:
+            raise ValueError(f"embedding has {len(vector)} dims, expected {dim}")
+
     Shuttle.reset_steps()
 
-    # Step 1-4: 步骤函数由 @step 装饰器自动注册到 Shuttle._steps
-    w5 = _step_5w1h(user_input)
-    hexagram = _step_hexagram(user_input)
+    w5 = _step_5w1h(query)
+    hexagram = _step_hexagram(query)
     hex_id = hexagram.get("id", 0) if isinstance(hexagram, dict) else 0
-    knowledge = _step_recall(user_input, hex_id)
-    evaluation = _step_eval(user_input, knowledge, hexagram)
+    if vector is None:
+        vector = _compute_embedding(query)
+    knowledge = _step_recall(query, hex_id, vector, filters)
+    evaluation = _step_eval(query, knowledge, hexagram)
 
-    # Step 5: Loom conversation 生命周期（透明）
+    # Step 5: conversation lifecycle (transparent)
     _auto_loom_lifecycle(
-        query=user_input,
+        query=query,
         hexagram=hexagram,
         knowledge_items=knowledge,
         eval_score=evaluation,
         flow_entries=Shuttle.steps_snapshot(),
+        embedding=vector,
         response_time=0.0,
     )
 
-    # Step 6: Shuttle 流程链输出
+    # Step 6: flow chain output
     Shuttle.emit_flow(title="LOOM", end="|")
 
     return Recommendation(
-        user_input=user_input,
+        user_input=query,
         five_w_one_h=w5,
         hexagram=hexagram,
         knowledge_items=knowledge,
         eval_score=evaluation,
+        sections=_build_sections(w5, hexagram, knowledge, filters.get("chain_len")),
+        embedding=vector,
+        max_chars=filters.get("max_chars"),
     )
 
 
@@ -228,13 +286,12 @@ def recommend(user_input: str) -> Recommendation:
 # ══════════════════════════════════════════════════
 
 def _compute_embedding(text: str) -> list[float]:
-    """計算查詢向量的嵌入。與 ContextProvider 使用相同模型。"""
+    """Embed the query once per turn; [] when the model is unavailable."""
     try:
-        from loom.knowledge.rag.embedding import get_model
-        model = get_model()
-        vec = model.encode([text[:512]], show_progress_bar=False)[0]
-        return vec.tolist()
-    except Exception:
+        from loom.knowledge.rag.embedding import embed_query
+        return embed_query(text[:2048])
+    except Exception as e:
+        logger.warning("embedding unavailable, skipping vector recall: %s", e)
         return []
 
 
@@ -244,6 +301,7 @@ def _auto_loom_lifecycle(
     knowledge_items: list[dict],
     eval_score: EvalScore | None,
     flow_entries: list,
+    embedding: list[float],
     token_usage: dict | None = None,
     response_time: float = 0.0,
 ) -> None:
@@ -258,8 +316,6 @@ def _auto_loom_lifecycle(
     """
     from loom.manager.client import manager as loom
     from loom.manager.factory import ConversationFactory
-
-    embedding = _compute_embedding(query)
 
     # ── 檢查現有 conversation ──
     conv = loom.conversation
@@ -496,33 +552,62 @@ def _step_hexagram(user_input: str, chain_history: list[int] | None = None) -> t
 # ══════════════════════════════════════════════════
 
 @step(module="D", action="召")
-def _step_recall(user_input: str, hexagram_id: int = 0) -> tuple:
-    """全源知识召回：RAG + Wiki + Memory/Session/Skills 扫描。"""
+def _step_recall(user_input: str, hexagram_id: int, embedding: list[float],
+                 filters: Mapping[str, Any]) -> tuple:
+    """Recall from all sources, then apply the caller's filters."""
     try:
         from loom.knowledge.context.context_provider import ContextProvider
-        cp = ContextProvider()
-        bundle = cp.recall(query=user_input, hexagram_id=hexagram_id)
-        items = []
-        for item in bundle.top(10):
-            items.append({
+        bundle = ContextProvider().recall(
+            query=user_input, hexagram_id=hexagram_id, embedding=embedding,
+            exclude_sources=filters.get("exclude_sources") or (),
+        )
+        items = [
+            {
                 "source": item.source,
                 "content": item.content,
                 "score": item.score,
                 "domain": item.domain,
                 "title": item.title,
-            })
-        # Build detail from source counts
-        counts = _count_sources(items)
-        src_parts = []
-        for key, label in [("memory", "M"), ("wiki", "W"),
-                           ("skills", "S"), ("recall", "R"), ("rag", "K")]:
-            cnt = counts.get(key, 0)
-            if cnt:
-                src_parts.append(f"{label}[{cnt}]")
-        detail = " ".join(src_parts) if src_parts else f"{len(items)}条"
-        return (items, detail)
-    except Exception:
+            }
+            for item in bundle.top(len(bundle.items))
+        ]
+    except Exception as e:
+        logger.warning("knowledge recall failed: %s", e)
         return ([], "✗")
+
+    # Outside the try: a broken hook or filter value must surface.
+    items = _apply_filters(items, filters)
+    counts = _count_sources(items)
+    src_parts = []
+    for key, label in [("memory", "M"), ("wiki", "W"),
+                       ("skills", "S"), ("recall", "R"), ("rag", "K")]:
+        cnt = counts.get(key, 0)
+        if cnt:
+            src_parts.append(f"{label}[{cnt}]")
+    detail = " ".join(src_parts) if src_parts else f"{len(items)}条"
+    return (items, detail)
+
+
+def _apply_filters(items: list[dict], filters: Mapping[str, Any]) -> list[dict]:
+    """Hub penalty → rank → top 10 → margin abstention → min_score."""
+    penalty = filters.get("hub_penalty")
+    if penalty:
+        items = [{**i, "score": i["score"] - penalty(i)} for i in items]
+        items.sort(key=lambda i: i["score"], reverse=True)
+    items = items[:10]
+
+    min_margin = filters.get("min_margin")
+    if min_margin is not None:
+        # Session items carry fixed placeholder scores, so only vector hits count.
+        scores = [i["score"] for i in items if i["source"] in ("rag", "wiki")]
+        scores = scores[:get_config().top_k_default]
+        if len(scores) >= 2 and scores[0] - scores[-1] < min_margin:
+            return []
+
+    min_score = filters.get("min_score")
+    if min_score is not None:
+        items = [i for i in items if i["score"] >= min_score]
+    return items
 
 
 # ══════════════════════════════════════════════════

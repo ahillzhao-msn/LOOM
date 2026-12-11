@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -23,6 +25,9 @@ from typing import Any, Optional
 from loom.config import get_config
 from loom.knowledge.rag.vector_store import VectorStore
 from loom.knowledge.rag.rag_engine import RAGEngine
+from loom.knowledge.rag.embedding import embed_query
+
+logger = logging.getLogger("loom.context")
 
 
 @dataclass
@@ -46,11 +51,11 @@ class ContextBundle:
     total_returned: int = 0
 
     def top(self, n: int = 5) -> list[ContextItem]:
-        """取關聯度最高的 N 條（去重後）。"""
+        """Top N by score, unique by content hash (best score kept)."""
         seen = set()
         ranked = []
         for item in sorted(self.items, key=lambda x: x.score, reverse=True):
-            dedup_key = f"{item.source}:{item.content[:80]}"
+            dedup_key = hashlib.sha1(item.content.encode("utf-8", "replace")).digest()
             if dedup_key not in seen:
                 seen.add(dedup_key)
                 ranked.append(item)
@@ -92,57 +97,60 @@ class ContextProvider:
         self._cfg = get_config()
         self._vs = VectorStore()
         self._rag = RAGEngine(self._vs)
-        self._embed_model = None  # lazy init
-
-    def _get_embedding(self, text: str) -> list[float]:
-        """獲取文本的嵌入向量。"""
-        if self._embed_model is None:
-            from loom.knowledge.rag.embedding import get_model
-            self._embed_model = get_model()
-        vec = self._embed_model.encode([text[:512]], show_progress_bar=False)[0]
-        return vec.tolist()
 
     def recall(self, query: str, hexagram_id: int = 0,
-               domain_hint: str = "") -> ContextBundle:
+               domain_hint: str = "",
+               embedding: Optional[list[float]] = None,
+               exclude_sources=()) -> ContextBundle:
         """全源知識召回：RAG + Wiki + Memory/Session/Skills 全部嵌入命中。
 
         Args:
             query: 當前問題或用戶輸入
             hexagram_id: YiCeNet 卦象 ID（可選語境調製）
             domain_hint: 可選域提示（如果已分類）
+            embedding: precomputed query vector; None computes it here,
+                [] means unavailable (vector sources are skipped)
+            exclude_sources: sources not to query ("rag", "wiki", "session")
 
         Returns:
             ContextBundle: 排序後的所有召回結果 + 查詢嵌入向量
         """
         bundle = ContextBundle(query=query, hexagram_id=hexagram_id)
 
-        # 獲取查詢嵌入（供所有源匹配 + 供 Agent 自有匹配）
-        try:
-            q_emb = self._get_embedding(query)
-            bundle.query_embedding = q_emb
-        except Exception:
-            q_emb = None
+        # One embedding per recall, shared by every vector source.
+        q_emb = embedding
+        if q_emb is None:
+            try:
+                q_emb = embed_query(query[:2048])
+            except Exception as e:
+                logger.warning("embedding unavailable: %s", e)
+                q_emb = []
+        bundle.query_embedding = q_emb or None
+        skip = set(exclude_sources)
 
         # ── 1. RAG 嵌入命中（主要召回通道） ──
         where = {"domain": domain_hint} if domain_hint else None
-        try:
-            rag_results = self._vs.search(query, top_k=8, where=where)
-            for r in rag_results:
-                bundle.items.append(ContextItem(
-                    source="rag",
-                    content=r.get("content", ""),
-                    score=r.get("score", 0.0),
-                    domain=r.get("metadata", {}).get("domain", ""),
-                    title=r.get("metadata", {}).get("source", ""),
-                    metadata=r.get("metadata", {}),
-                ))
-        except Exception:
-            pass
+        if q_emb and "rag" not in skip:
+            try:
+                rag_results = self._vs.search(query, top_k=8, where=where,
+                                              embedding=q_emb)
+                for r in rag_results:
+                    bundle.items.append(ContextItem(
+                        source="rag",
+                        content=r.get("content", ""),
+                        score=r.get("score", 0.0),
+                        domain=r.get("metadata", {}).get("domain", ""),
+                        title=r.get("metadata", {}).get("source", ""),
+                        metadata=r.get("metadata", {}),
+                    ))
+            except Exception as e:
+                logger.warning("rag search failed: %s", e)
 
         # ── 2. Wiki 嵌入命中（與 RAG 同一通道，僅 domain 過濾不同） ──
         wiki_where = {"domain": "WIKI"} if not domain_hint else where
         try:
-            wiki_results = self._vs.search(query, top_k=4, where=wiki_where)
+            wiki_results = [] if not q_emb or "wiki" in skip else self._vs.search(
+                query, top_k=4, where=wiki_where, embedding=q_emb)
             for r in wiki_results:
                 # 去重：避免與 RAG 重複
                 content = r.get("content", "")
@@ -156,14 +164,14 @@ class ContextProvider:
                     title=r.get("metadata", {}).get("source", ""),
                     metadata=r.get("metadata", {}),
                 ))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("wiki search failed: %s", e)
 
         # ── 3. Memory/Session/Skills 嵌入匹配 ──
         # 通過 Hermes 工具接口查詢這些只讀源，然後用嵌入匹配
         # LOOM 不存儲這些源——只透過 embedding 向量做跨源語義關聯
-        agent_sources = self._query_agent_sources(query, q_emb)
-        bundle.items.extend(agent_sources)
+        if "session" not in skip:
+            bundle.items.extend(self._query_agent_sources(query))
 
         # ── 排序 ──
         bundle.items.sort(key=lambda x: x.score, reverse=True)
@@ -171,18 +179,14 @@ class ContextProvider:
 
         return bundle
 
-    def _query_agent_sources(self, query: str,
-                             q_emb: Optional[list[float]] = None
-                             ) -> list[ContextItem]:
+    def _query_agent_sources(self, query: str) -> list[ContextItem]:
         """通過 Hermes 工具查詢 Agent 管理的只讀源（Memory/Session/Skill）。
 
-        使用嵌入匹配而非關鍵詞：先獲取源的文本內容，再計算 cosine similarity。
-        若無法獲取源內容，則返回查詢嵌入向量供調用方自行匹配。
+        Returns [] when the hermes CLI is unavailable.
         """
         items = []
 
         # 嘗試通過 Hermes session_search API 獲取相關會話片段
-        # 若 Hermes API 不可用，降級為提供查詢嵌入以供 Agent 自行匹配
         try:
             import subprocess
 
@@ -208,18 +212,6 @@ class ContextProvider:
                     ))
         except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
             pass
-
-        # 若無結果但有查詢嵌入，提供嵌入向量作為 Agent 的匹配提示
-        if not items and q_emb is not None:
-            items.append(ContextItem(
-                source="memory_hint",
-                content=f"查詢嵌入向量 (dim={len(q_emb)}): "
-                        f"[{q_emb[0]:.4f}, {q_emb[1]:.4f}, ... "
-                        f"{q_emb[-2]:.4f}, {q_emb[-1]:.4f}]",
-                score=0.15,  # 低權重——僅作為 Agent 自行匹配的線索
-                metadata={"embedding_dim": len(q_emb),
-                          "match_method": "query_embedding_provided"},
-            ))
 
         return items
 
