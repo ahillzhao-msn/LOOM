@@ -266,9 +266,11 @@ See [docs/loom-architecture.md](docs/loom-architecture.md) for the full design a
 
 - **Python 3.10+**
 - **ChromaDB** — vector database
-- **sentence-transformers** — embedding model (e.g., bge-small-en-v1.5)
+- **onnxruntime** + **tokenizers** — embedding runtime (default `multilingual-e5-small`,
+  int8 ONNX, CPU, fully offline, no PyTorch)
 - **NumPy**, **PyYAML**
-- **PyTorch** (optional) — GPU embedding
+- **sentence-transformers** / **PyTorch** (optional, `pip install loom[torch]`) — fallback
+  backend for models that have no ONNX export
 
 OpenTelemetry packages (via ChromaDB) must come from one release family. `uv`
 reads the constraints from `pyproject.toml`; with pip use

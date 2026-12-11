@@ -4,12 +4,17 @@
 
 ### Changes
 
+- Embedding runs on ONNX Runtime + `tokenizers` (no PyTorch): default model `multilingual-e5-small` int8 (query 3.7 ms, cold start 0.8 s, ~430 MB), `query:`/`passage:` prefixes added automatically, L2-normalised, offline only. `sentence-transformers` is the optional `torch` extra and the fallback for models without ONNX.
+- Knowledge base re-embedded from text (30,090 entries): about 22% of the old vectors did not match their text (SAP_SCM/PM/PS/UI5/PRESS), which is why unrelated SAP documents kept being recalled.
+- `context_provider` no longer runs `hermes session search` on every recall (6–10 s per call, and a console window on Windows). Opt in with `LOOM_AGENT_SOURCES=1`.
+- Every `subprocess` call passes `creationflags=NO_WINDOW` (`loom._winflags`), so no console window opens on Windows.
+- The sidecar binds its port exclusively (`SO_EXCLUSIVEADDRUSE`); on Windows two sidecars could previously listen on one port.
 - `recommend(query, *, embedding=None, filters=None)` returns structured `sections`; `inject()` only renders them. The first parameter was renamed from `user_input` to `query`.
 - Filters: `min_score`, `exclude_sources`, `max_chars`, `chain_len`, `min_margin`, `hub_penalty`. All are off by default.
 - One query embedding per turn (previously four), reusable by the caller.
 - Search results are unique by document content before `top_k` is applied.
 - The `memory_hint` vector dump and the EVAL block are no longer injected.
-- `import loom` sets the Hugging Face offline variables; `chromadb`, `torch` and `sentence-transformers` load on first use.
+- `import loom` sets the Hugging Face offline variables; `chromadb` and `onnxruntime` load on first use.
 - OpenTelemetry packages are constrained to one release family (`constraints.txt`, `[tool.uv]`).
 
 ### Fixes
