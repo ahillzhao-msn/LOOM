@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 from loom.config import get_config
-from loom.knowledge.rag.embedding import embed_texts
+from loom.knowledge.rag.embedding import embed_query, embed_texts
 
 # Rows per Chroma get(); an unbounded get() exceeds SQLite's variable limit.
 _PAGE = 5000
@@ -75,7 +75,7 @@ class VectorStore:
         """
         cfg = get_config()
         top_k = top_k or cfg.top_k_default
-        query_emb = embedding or embed_texts([query])[0]
+        query_emb = embedding or embed_query(query)
         first = top_k * 4
         res = self._collection.query(
             query_embeddings=[query_emb], n_results=first, where=where,
