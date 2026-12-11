@@ -201,6 +201,8 @@ class ContextProvider:
             result = subprocess.run(
                 ["hermes", "session", "search", query, "--limit", "3"],
                 capture_output=True, text=True, timeout=10,
+                # Windows: never flash a console window, even when opted in.
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if result.returncode == 0 and result.stdout.strip():
                 # 假設輸出是 JSON 行或結構化文本
