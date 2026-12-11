@@ -5,25 +5,31 @@
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any
 
-import chromadb
-from chromadb.config import Settings as ChromaSettings
-
 from loom.config import get_config
-from loom.knowledge.rag.embedding import embed_texts
+from loom.knowledge.rag.embedding import embed_query, embed_texts
+
+# Rows per Chroma get(); an unbounded get() exceeds SQLite's variable limit.
+_PAGE = 5000
+# Candidate windows search() opens, in order, to get past duplicated content.
+_WIDE_WINDOWS = (256, 4096, 8192)
 
 
 class VectorStore:
     """Chroma 持久化向量存储封装。多实例安全（共享单个 Chroma 客户端）。"""
 
-    _shared_clients: dict[str, chromadb.PersistentClient] = {}
+    _shared_clients: dict[str, Any] = {}
 
     def __init__(self) -> None:
         cfg = get_config()
         chroma_path = str(cfg.chroma_path)
         if chroma_path not in self._shared_clients:
+            import chromadb  # deferred: expensive import
+            from chromadb.config import Settings as ChromaSettings
+
             self._shared_clients[chroma_path] = chromadb.PersistentClient(
                 path=chroma_path,
                 settings=ChromaSettings(anonymized_telemetry=False),
@@ -58,26 +64,73 @@ class VectorStore:
     # ── 查询 ──────────────────────────────────────────────
 
     def search(self, query: str, top_k: int | None = None,
-               where: dict[str, Any] | None = None) -> list[dict]:
-        """语义搜索。返回排序后的结果列表。"""
+               where: dict[str, Any] | None = None,
+               embedding: list[float] | None = None) -> list[dict]:
+        """语义搜索。返回排序后的结果列表。
+
+        Results are unique by content (best score kept). When copies of the
+        same text crowd out the first window, wider windows are scanned until
+        top_k distinct documents are found or the last window is exhausted.
+        Pass ``embedding`` to skip embedding ``query`` again.
+        """
         cfg = get_config()
         top_k = top_k or cfg.top_k_default
-        query_emb = embed_texts([query])[0]
-        results = self._collection.query(
-            query_embeddings=[query_emb],
-            n_results=top_k,
-            where=where,
+        query_emb = embedding or embed_query(query)
+        first = top_k * 4
+        res = self._collection.query(
+            query_embeddings=[query_emb], n_results=first, where=where,
         )
-        out = []
-        if results["ids"]:
-            for i in range(len(results["ids"][0])):
-                out.append({
-                    "id": results["ids"][0][i],
-                    "content": results["documents"][0][i],
-                    "metadata": results["metadatas"][0][i],
-                    "score": 1.0 - (results["distances"][0][i]
-                                    if results.get("distances") else 0),
-                })
+        ids = res["ids"][0] if res["ids"] else []
+        if not ids:
+            return []
+        out = self._unique(ids, res["documents"][0], res["metadatas"][0],
+                           res["distances"][0], top_k)
+        if len(out) >= top_k or len(ids) < first:
+            return out
+
+        for window in _WIDE_WINDOWS:
+            # Distances only: loading thousands of documents dominates latency,
+            # and copies of one text share (near-)identical distances.
+            res = self._collection.query(
+                query_embeddings=[query_emb], n_results=window, where=where,
+                include=["distances"],
+            )
+            ids = res["ids"][0]
+            reps: dict[float, str] = {}
+            for doc_id, distance in zip(ids, res["distances"][0]):
+                reps.setdefault(round(distance, 5), doc_id)
+            picked = list(reps.items())[:top_k * 8]
+            rows = self._collection.get(ids=[doc_id for _, doc_id in picked],
+                                        include=["documents", "metadatas"])
+            by_id = {doc_id: (doc, meta) for doc_id, doc, meta in
+                     zip(rows["ids"], rows["documents"], rows["metadatas"])}
+            out = self._unique(
+                [doc_id for _, doc_id in picked],
+                [by_id[doc_id][0] for _, doc_id in picked],
+                [by_id[doc_id][1] for _, doc_id in picked],
+                [distance for distance, _ in picked],
+                top_k,
+            )
+            if len(out) >= top_k or len(ids) < window:
+                break
+        return out
+
+    @staticmethod
+    def _unique(ids, documents, metadatas, distances, top_k: int) -> list[dict]:
+        """First (closest) hit per content hash, at most top_k."""
+        out: list[dict] = []
+        seen: set[bytes] = set()
+        for doc_id, content, metadata, distance in zip(ids, documents,
+                                                       metadatas, distances):
+            content = content or ""
+            digest = hashlib.sha1(content.encode("utf-8", "replace")).digest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            out.append({"id": doc_id, "content": content,
+                        "metadata": metadata or {}, "score": 1.0 - distance})
+            if len(out) == top_k:
+                break
         return out
 
     # ── 统计 ──────────────────────────────────────────────
@@ -88,40 +141,35 @@ class VectorStore:
 
     def count_by_domain(self, domain: str) -> int:
         """按域名统计条目数。"""
-        results = self._collection.get(
-            where={"domain": domain},
-        )
-        return len(results["ids"]) if results and results.get("ids") else 0
+        return len(self._get_paged({"domain": domain}, include=[])["ids"])
 
     def get_all(self, limit: int = 10_000) -> dict:
         """批量读取（用于打包/导出）。"""
-        return self._collection.get(limit=limit)
+        return self._get_paged(None, limit=limit)
 
     def get_by_domain(self, domain: str, limit: int = 10_000) -> dict:
         """按域批量读取。"""
-        return self._collection.get(
-            where={"domain": domain},
-            limit=limit,
-        )
+        return self._get_paged({"domain": domain}, limit=limit)
+
+    def _get_paged(self, where: dict[str, Any] | None, limit: int | None = None,
+                   include: list[str] | None = None) -> dict:
+        """collection.get() in pages; returns the merged ids and included fields."""
+        include = ["documents", "metadatas"] if include is None else include
+        merged: dict[str, list] = {key: [] for key in ["ids", *include]}
+        while limit is None or len(merged["ids"]) < limit:
+            size = _PAGE if limit is None else min(_PAGE, limit - len(merged["ids"]))
+            page = self._collection.get(where=where, limit=size,
+                                        offset=len(merged["ids"]), include=include)
+            for key, values in merged.items():
+                values.extend(page[key])
+            if len(page["ids"]) < size:
+                break
+        return merged
 
     # ── 领域列表 ──────────────────────────────────────────
 
     def list_domains(self) -> list[str]:
         """返回所有已知域名（分頁掃描，避免 SQLite 變量上限）。"""
-        domains: set[str] = set()
-        offset = 0
-        batch = 1000
-        while True:
-            data = self._collection.get(limit=batch, offset=offset)
-            metas = data.get("metadatas") if data else None
-            if not metas:
-                break
-            for m in metas:
-                if m and isinstance(m, dict) and "domain" in m:
-                    domain_val = m["domain"]
-                    if isinstance(domain_val, str):
-                        domains.add(domain_val)
-            if len(metas) < batch:
-                break
-            offset += batch
-        return sorted(domains)
+        metas = self._get_paged(None, include=["metadatas"])["metadatas"]
+        return sorted({m["domain"] for m in metas
+                       if m and isinstance(m.get("domain"), str)})

@@ -1,0 +1,10 @@
+# OpenTelemetry packages (pulled in by chromadb) must share one release family;
+# mixed versions fail at import. Mirrors [tool.uv] in pyproject.toml.
+#   pip install -c constraints.txt .
+opentelemetry-api==1.42.1
+opentelemetry-sdk==1.42.1
+opentelemetry-proto==1.42.1
+opentelemetry-exporter-otlp-proto-common==1.42.1
+opentelemetry-exporter-otlp-proto-grpc==1.42.1
+opentelemetry-exporter-otlp-proto-http==1.42.1
+opentelemetry-semantic-conventions==0.63b1

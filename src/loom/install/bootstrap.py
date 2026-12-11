@@ -413,6 +413,8 @@ def create_directories(data_dir: str):
 
 def init_chroma(data_dir: str, collection: str = "loom_knowledge"):
     """初始化 ChromaDB（創建集合）。"""
+    # This step downloads the model; lift the offline default set by `loom`.
+    os.environ["HF_HUB_OFFLINE"] = os.environ["TRANSFORMERS_OFFLINE"] = "0"
     try:
         import chromadb
         chroma_path = os.path.join(data_dir, "chroma")

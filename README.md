@@ -74,7 +74,6 @@ print(rec.inject())
 # ▎5W1H: what=分析 where=SAP PM 工单
 # ▎卦: ䷄ 需 ⚊⚊⚊⚋⚊⚋ — 等待时机
 # ▎知识召回: 8 条 (含 IW32 exit, 增强模式)
-# ▎难度: Tier 1  Score=1
 
 # When splitting tasks: find best models
 results = find_partners([
@@ -88,6 +87,40 @@ for r in results:
 # After responding: save learnings
 solidify("IW32增强: 先读现有exit再扩展APPEND", domain="SAP_PM")
 ```
+
+### Structured Results and Filters
+
+`recommend(query, *, embedding=None, filters=None)` returns a `Recommendation`
+whose `sections` list is the source of truth (`5w1h`, `hexagram`, `knowledge`,
+`strategy`; knowledge items carry `source`, `score`, `text`, `ref`, `domain`).
+`inject()` only renders those sections. EVAL scores stay on `rec.eval_score` and
+are not injected.
+
+`embedding` is the query vector from the configured model. Pass it to reuse one
+you already have; otherwise LOOM computes it once and exposes it as
+`rec.embedding`.
+
+All filters are optional, and omitting one disables it:
+
+| Key | Effect |
+|-----|--------|
+| `min_score` | Drop knowledge items scoring below the value |
+| `exclude_sources` | Do not query these sources: `rag`, `wiki`, `session` |
+| `max_chars` | Upper bound on the length of `inject()` output |
+| `chain_len` | Show only the last N hexagrams of the session chain |
+| `min_margin` | Drop all knowledge when top-1 and top-k (`retrieval.top_k`) scores are closer than this |
+| `hub_penalty` | `callable(item) -> float`, subtracted from the item's score |
+
+Search results are unique by document content: duplicated chunks occupy one slot.
+
+### Offline Model Loading
+
+Importing `loom` sets `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` and
+`TQDM_DISABLE=1` unless already set. To download a new embedding model, run
+`loom-bootstrap` or export `HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0`.
+
+Heavy libraries load on first use, so a long-running host should issue one
+warm-up `recommend()` at start.
 
 ### Hermes Agent Integration
 
@@ -237,6 +270,10 @@ See [docs/loom-architecture.md](docs/loom-architecture.md) for the full design a
 - **NumPy**, **PyYAML**
 - **PyTorch** (optional) — GPU embedding
 
+OpenTelemetry packages (via ChromaDB) must come from one release family. `uv`
+reads the constraints from `pyproject.toml`; with pip use
+`pip install -c constraints.txt .`
+
 ---
 
 ## Hermes Plugin: Lifecycle Hooks
@@ -247,7 +284,7 @@ from opt-in tool calls into **always-on lifecycle hooks**. The plugin implements
 
 | Hook | What | Effect |
 |------|------|--------|
-| `pre_llm_call` | `loom_recommend()` | Injects 5W1H + knowledge recall + EVAL context (plus YiCeNet hexagram internally) |
+| `pre_llm_call` | `loom_recommend()` | Injects 5W1H + knowledge recall (plus YiCeNet hexagram internally) |
 | `pre_tool_call` | Tool path inspection | Records target paths for new-tool detection (observe only, never blocks) |
 | `post_tool_call` | Strict new-tool detection | Only solidifies when a new Hermes tool is created (6-condition gate) |
 | `post_llm_call` | Lightweight recording | Sends reward signal to YiCeNet flywheel (no heavy solidify — Option B) |

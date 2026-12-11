@@ -49,5 +49,17 @@ exclude = ["**/__pycache__/**"]
 [tool.hatch.build]
 dev-mode-dirs = ["src"]
 
+[tool.uv]
+# One OpenTelemetry release family; keep in sync with constraints.txt.
+constraint-dependencies = [
+    "opentelemetry-api==1.42.1",
+    "opentelemetry-sdk==1.42.1",
+    "opentelemetry-proto==1.42.1",
+    "opentelemetry-exporter-otlp-proto-common==1.42.1",
+    "opentelemetry-exporter-otlp-proto-grpc==1.42.1",
+    "opentelemetry-exporter-otlp-proto-http==1.42.1",
+    "opentelemetry-semantic-conventions==0.63b1",
+]
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-cov", "ruff"]
