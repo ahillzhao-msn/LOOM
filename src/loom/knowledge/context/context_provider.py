@@ -186,6 +186,13 @@ class ContextProvider:
         """
         items = []
 
+        # Default OFF. Shelling out to the `hermes` CLI on every recall cost 6-10 s (a full Hermes
+        # start + every plugin load), and from a console-less process (the sidecar) Windows opens
+        # a visible console window each time. Opt in explicitly with LOOM_AGENT_SOURCES=1.
+        import os
+        if os.environ.get("LOOM_AGENT_SOURCES", "0") != "1":
+            return items
+
         # 嘗試通過 Hermes session_search API 獲取相關會話片段
         try:
             import subprocess
