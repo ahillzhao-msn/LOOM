@@ -1,0 +1,8 @@
+{
+  "python": "<PATH_TO_LOOM_VENV_PYTHON>",
+  "port": 7790,
+  "idle_exit_s": 7200,
+  "knowledge_min_score": 0.82,
+  "max_inject_chars": 1800,
+  "lock_wait_s": 0.4
+}

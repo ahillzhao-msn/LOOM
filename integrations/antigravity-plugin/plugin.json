@@ -1,0 +1,13 @@
+{
+  "name": "loom",
+  "displayName": "LOOM Local RAG",
+  "version": "1.0.0",
+  "description": "Local semantic RAG and knowledge flywheel via the single-instance LOOM sidecar (ONNX multilingual-e5-small + ChromaDB), saving cloud tokens on SAP, IID, GIS, and local project queries.",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/ahillzhao-msn/LOOM",
+  "suggestedPrompts": [
+    "Check LOOM local RAG health and indexed chunk count",
+    "Search LOOM for SAP PM maintenance order IW32 enhancement notes",
+    "Solidify our latest architecture decision into LOOM under PROJECT_LOOM"
+  ]
+}
