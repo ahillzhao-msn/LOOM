@@ -16,6 +16,8 @@
 - The `memory_hint` vector dump and the EVAL block are no longer injected.
 - `import loom` sets the Hugging Face offline variables; `chromadb` and `onnxruntime` load on first use.
 - OpenTelemetry packages are constrained to one release family (`constraints.txt`, `[tool.uv]`).
+- Sidecar HTTP server (`integrations/sidecar/server.py`) extended with `POST /query`, `POST /solidify`, and enriched `GET /health` metadata (`entries`, `model`, `endpoints`) behind a single-instance lock.
+- Added zero-dependency stdlib MCP stdio bridge (`integrations/sidecar/mcp_server.py`) and bundled Antigravity plugin (`integrations/antigravity-plugin/`) with rules, `loom-rag` skill, and vector icon (`assets/logo.svg`).
 
 ### Fixes
 
