@@ -106,8 +106,11 @@ def test_mcp_protocol_and_tools(fake_sidecar, monkeypatch):
     assert sent[-1]["result"]["serverInfo"]["name"] == "loom-rag"
 
     mod._handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-    names = [t["name"] for t in sent[-1]["result"]["tools"]]
-    assert names == ["loom_query", "loom_solidify", "loom_health"]
+    tools = {t["name"]: t for t in sent[-1]["result"]["tools"]}
+    assert list(tools.keys()) == ["loom_query", "loom_solidify", "loom_health"]
+    q_props = tools["loom_query"]["inputSchema"]["properties"]
+    assert q_props["top_k"]["default"] == 5
+    assert q_props["min_score"]["default"] == 0.76
 
     mod._handle_request({
         "jsonrpc": "2.0",

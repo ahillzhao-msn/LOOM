@@ -37,20 +37,20 @@ TOOLS = [
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "Maximum number of chunks to return (1-20, default 5).",
+                    "description": "Maximum number of chunks to return (1-10, default 5).",
                     "default": 5,
                 },
                 "domain": {
                     "type": "string",
                     "description": (
                         "Optional domain filter, e.g. SAP_PM, SAP_SCM, SAP_ABAP, "
-                        "IID_SAP, PROJECT_LOOM, PROJECT_GO, PROJECT_YICENET, GENERAL."
+                        "IID_SAP, PROJECT_LOOM, PROJECT_GO, PROJECT_YICENET, PROJECT_SSRS, GENERAL."
                     ),
                 },
                 "min_score": {
                     "type": "number",
-                    "description": "Minimum cosine similarity threshold (default 0.72).",
-                    "default": 0.72,
+                    "description": "Minimum cosine similarity threshold (default 0.76).",
+                    "default": 0.76,
                 },
             },
             "required": ["query"],

@@ -234,11 +234,11 @@ def handle_query(p: dict) -> dict:
         return {"query": "", "count": 0, "results": [], "error": "empty query"}
     if not STATE["ready"] or _rag_engine is None:
         return {"query": q, "count": 0, "results": [], "error": "warming"}
-    top_k = max(1, min(int(p.get("top_k", 5)), 20))
+    top_k = max(1, min(int(p.get("top_k", 5)), 10))
     domain = p.get("domain") or None
-    min_score = float(p.get("min_score", 0.72))
+    min_score = float(p.get("min_score", 0.76))
     soft = bool(p.get("soft", False))
-    max_content = max(200, min(int(p.get("max_content_chars", 1200)), 4000))
+    max_content = max(200, min(int(p.get("max_content_chars", 900)), 3000))
     if not LOCK.acquire(timeout=5.0):
         return {"query": q, "count": 0, "results": [], "error": "busy"}
     t = time.perf_counter()
