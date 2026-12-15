@@ -70,6 +70,14 @@ class _FakeSidecarHandler(BaseHTTPRequestHandler):
                 "detail": "ok",
                 "ms": 18,
             })
+        elif self.path == "/flywheel":
+            self._reply(200, {
+                "status": "ok",
+                "action": payload.get("action", "status"),
+                "total_entries": 43,
+                "centroids_count": 2,
+                "ms": 25,
+            })
         else:
             self._reply(404, {"error": "not found"})
 
@@ -107,10 +115,19 @@ def test_mcp_protocol_and_tools(fake_sidecar, monkeypatch):
 
     mod._handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tools = {t["name"]: t for t in sent[-1]["result"]["tools"]}
-    assert list(tools.keys()) == ["loom_query", "loom_solidify", "loom_health"]
+    assert list(tools.keys()) == ["loom_query", "loom_solidify", "loom_health", "loom_flywheel"]
     q_props = tools["loom_query"]["inputSchema"]["properties"]
     assert q_props["top_k"]["default"] == 5
     assert q_props["min_score"]["default"] == 0.76
+
+    mod._handle_request({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {"name": "loom_flywheel", "arguments": {"action": "status"}},
+    })
+    assert sent[-1]["result"]["isError"] is False
+    assert '"centroids_count": 2' in sent[-1]["result"]["content"][0]["text"]
 
     mod._handle_request({
         "jsonrpc": "2.0",

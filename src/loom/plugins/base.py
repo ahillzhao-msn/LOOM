@@ -112,7 +112,10 @@ class PluginSpec:
             '- `loom_solidify(insight, domain="GENERAL", title="", source="agent")`: '
             "Persist verified pure-English knowledge into ChromaDB.\n"
             "- `loom_health()`: Check sidecar readiness, total chunks, active embedding model, "
-            "and auto-start the sidecar if idle-exited.\n\n"
+            "and auto-start the sidecar if idle-exited.\n"
+            '- `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state '
+            '(`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), '
+            'or evaluate flywheel triggers (`trigger`).\n\n'
             "## Active Domains\n\n"
             f"- **Enterprise / SAP**: {ent}\n"
             f"- **Local Projects**: {proj}\n"

@@ -14,6 +14,7 @@ description: >-
 - `loom_query(query, top_k=5, domain=None, min_score=0.76)`: Semantic search over 30k+ local chunks (~10-25ms, capped at 10 results and 900 chars/chunk by default to keep cloud token spend lean).
 - `loom_solidify(insight, domain="GENERAL", title="", source="agent")`: Persist verified pure-English knowledge into ChromaDB.
 - `loom_health()`: Check sidecar readiness, total chunks, active embedding model, and auto-start the sidecar if idle-exited.
+- `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state (`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), or evaluate flywheel triggers (`trigger`).
 
 ## Active Domains
 
