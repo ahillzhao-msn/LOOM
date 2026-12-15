@@ -9,36 +9,39 @@ from pathlib import Path
 from loom.plugins.base import (
     HostPluginAdapter,
     InstallReport,
+    McpStdioMixin,
     PluginSpec,
     RuntimeEnv,
     VerifyReport,
 )
 
 
-class HermesPluginAdapter(HostPluginAdapter):
-    """Packages LOOM as a stdlib-only Hermes lifecycle-hook plugin (loom-hooks).
+class HermesPluginAdapter(McpStdioMixin, HostPluginAdapter):
+    """Packages LOOM for Hermes Agent & Hermes Desktop (7 lifecycle hooks + MCP server).
 
-    Unlike Antigravity, Claude Code, and Claude Desktop (which use McpStdioMixin),
-    Hermes runs plugins inside its managed Python environment and talks directly to
-    the single-instance LOOM sidecar over loopback HTTP (/pre_llm_call, /solidify).
+    Provides both:
+      1. Passive auto-injection & new-tool solidification via stdlib hooks (plugins/loom-hooks),
+      2. Active MCP tools (loom_query / loom_solidify / loom_health) via config.yaml mcp_servers.loom,
+         sharing the exact same ~/.loom/sidecar/mcp_server.py and 127.0.0.1:7790 sidecar.
     """
 
     platform_id = "hermes"
-    display_name = "Hermes Agent"
-    capabilities = frozenset({"hooks", "sidecar-http", "auto-inject"})
+    display_name = "Hermes Agent / Desktop"
+    capabilities = frozenset({"hooks", "sidecar-http", "auto-inject", "mcp"})
+
+    def detect_hermes_home(self, runtime: RuntimeEnv) -> Path | None:
+        local_app = Path(os.environ.get("LOCALAPPDATA", runtime.home / "AppData" / "Local"))
+        win_home = local_app / "hermes"
+        if (win_home / "plugins").is_dir() or (win_home / "config.yaml").is_file():
+            return win_home
+        hermes_home = Path(os.environ.get("HERMES_HOME", runtime.home / ".hermes"))
+        if (hermes_home / "plugins").is_dir() or (hermes_home / "config.yaml").is_file():
+            return hermes_home
+        return None
 
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
-        # 1. Windows standard: %LOCALAPPDATA%\hermes\plugins\loom-hooks
-        local_app = Path(os.environ.get("LOCALAPPDATA", runtime.home / "AppData" / "Local"))
-        win_plugins = local_app / "hermes" / "plugins"
-        if win_plugins.is_dir():
-            return win_plugins / "loom-hooks"
-        # 2. POSIX / HERMES_HOME: ~/.hermes/plugins/loom-hooks
-        hermes_home = Path(os.environ.get("HERMES_HOME", runtime.home / ".hermes"))
-        posix_plugins = hermes_home / "plugins"
-        if posix_plugins.is_dir():
-            return posix_plugins / "loom-hooks"
-        return None
+        home = self.detect_hermes_home(runtime)
+        return (home / "plugins" / "loom-hooks") if home is not None else None
 
     def render_bundle(
         self, spec: PluginSpec, runtime: RuntimeEnv, *, portable: bool = False
@@ -48,20 +51,30 @@ class HermesPluginAdapter(HostPluginAdapter):
             "__init__.py": self._render_init_py(spec),
         }
         if portable:
+            import yaml
+
+            entry = self.build_mcp_entry(runtime, portable=True)
+            files["mcp_servers.example.yaml"] = yaml.safe_dump(
+                {"mcp_servers": {spec.mcp_server_name: entry}},
+                sort_keys=False,
+                allow_unicode=True,
+                default_flow_style=False,
+            )
             files["README.md"] = self._render_readme(spec)
         return files
 
     def install(
         self, spec: PluginSpec, runtime: RuntimeEnv, *, dry_run: bool = False
     ) -> InstallReport:
-        target = self.detect_target(runtime)
-        if target is None:
+        hermes_home = self.detect_hermes_home(runtime)
+        if hermes_home is None:
             return InstallReport(
                 platform=self.platform_id,
                 installed=False,
                 target="",
-                notes=["Hermes plugins directory not found on this machine."],
+                notes=["Hermes home directory not found on this machine."],
             )
+        target = hermes_home / "plugins" / "loom-hooks"
         notes: list[str] = []
         existing_init = target / "__init__.py"
         if not dry_run and existing_init.is_file():
@@ -71,6 +84,19 @@ class HermesPluginAdapter(HostPluginAdapter):
                 notes.append(f"Backed up previous __init__.py to {bak.name}.")
         files = self.render_bundle(spec, runtime, portable=False)
         written = self.write_bundle(target, files, dry_run=dry_run)
+
+        cfg_yaml = hermes_home / "config.yaml"
+        if cfg_yaml.is_file():
+            entry = self.build_mcp_entry(runtime, portable=False)
+            if not dry_run:
+                self.merge_mcp_into_yaml_file(
+                    cfg_yaml, spec.mcp_server_name, entry, section_key="mcp_servers", backup=True
+                )
+            written.append(str(cfg_yaml))
+            notes.append(
+                f"Registered mcp_servers.{spec.mcp_server_name} in {cfg_yaml.name} "
+                "(preserved sibling config; .bak-pre-loom backup kept)."
+            )
         notes.append(
             "Updated loom-hooks with zero-side-effect register() and HTTP /solidify "
             "via the shared LOOM sidecar. Restart Hermes Desktop to load changes."
@@ -84,7 +110,8 @@ class HermesPluginAdapter(HostPluginAdapter):
         )
 
     def verify(self, spec: PluginSpec, runtime: RuntimeEnv) -> VerifyReport:
-        target = self.detect_target(runtime)
+        hermes_home = self.detect_hermes_home(runtime)
+        target = (hermes_home / "plugins" / "loom-hooks") if hermes_home else None
         if target is None or not target.is_dir():
             return VerifyReport(
                 platform=self.platform_id,
@@ -118,6 +145,20 @@ class HermesPluginAdapter(HostPluginAdapter):
                 errors.append(f"Invalid Python in __init__.py: {exc}")
         else:
             errors.append("Missing __init__.py")
+
+        cfg_yaml = hermes_home / "config.yaml" if hermes_home else None
+        if cfg_yaml and cfg_yaml.is_file():
+            try:
+                import yaml
+
+                data = yaml.safe_load(cfg_yaml.read_text(encoding="utf-8")) or {}
+                srv = (data.get("mcp_servers") or {}).get(spec.mcp_server_name)
+                if isinstance(srv, dict) and srv.get("command"):
+                    checks.append(f"OK config.yaml mcp_servers.{spec.mcp_server_name}")
+                else:
+                    errors.append(f"mcp_servers.{spec.mcp_server_name} not configured in config.yaml")
+            except Exception as exc:
+                errors.append(f"Invalid YAML in config.yaml: {exc}")
 
         return VerifyReport(
             platform=self.platform_id,
