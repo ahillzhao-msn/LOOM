@@ -12,13 +12,13 @@ description: >-
 ## Tools Provided by This Plugin
 
 - `loom_query(query, top_k=5, domain=None, min_score=0.76)`: Semantic search over 30k+ local chunks (~10-25ms, capped at 10 results and 900 chars/chunk by default to keep cloud token spend lean).
-- `loom_solidify(insight, domain="GENERAL", title="", source="antigravity")`: Persist verified pure-English knowledge into ChromaDB.
+- `loom_solidify(insight, domain="GENERAL", title="", source="agent")`: Persist verified pure-English knowledge into ChromaDB.
 - `loom_health()`: Check sidecar readiness, total chunks, active embedding model, and auto-start the sidecar if idle-exited.
 
 ## Active Domains
 
 - **Enterprise / SAP**: `SAP_PM`, `SAP_SCM`, `SAP_ABAP`, `SAP_PS`, `SAP_UI5`, `SAP_PIPO`, `SAP_ISU`, `SAP_PRESS`, `SAP_GENERAL`, `IID_SAP`, `GIS`, `METERING`, `REGULATORY`, `IT_OPS`
-- **Local Projects**: `PROJECT_LOOM`, `PROJECT_GO`, `PROJECT_YICENET`, `PROJECT_DESIGN`
+- **Local Projects**: `PROJECT_LOOM`, `PROJECT_GO`, `PROJECT_YICENET`, `PROJECT_DESIGN`, `PROJECT_SSRS`
 - **Fallback**: `GENERAL`
 
 ## Operating Guardrails
