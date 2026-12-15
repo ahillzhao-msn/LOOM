@@ -98,6 +98,35 @@ TOOLS = [
             "properties": {},
         },
     },
+    {
+        "name": "loom_flywheel",
+        "description": (
+            "Inspect or drive LOOM's E1-E5 knowledge flywheel through the single-instance "
+            "sidecar: 'status' (domain distribution + event state), 'audit' (KbAuditor health "
+            "report), 'rebuild_centroids' (recompute domain centroids and update DomainRegistry), "
+            "or 'trigger' (evaluate E1-E5 flywheel events)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "audit", "rebuild_centroids", "trigger"],
+                    "description": "Flywheel operation to run (default: status).",
+                    "default": "status",
+                },
+                "domain": {
+                    "type": "string",
+                    "description": "Optional domain name for 'trigger' action.",
+                },
+                "include_e5": {
+                    "type": "boolean",
+                    "description": "Whether 'trigger' also checks E5 staleness (default false).",
+                    "default": False,
+                },
+            },
+        },
+    },
 ]
 
 
@@ -239,6 +268,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
             return _format_query_results(res), bool(res.get("error"))
         if name == "loom_solidify":
             res = _http_post("/solidify", arguments, timeout=20.0)
+            return json.dumps(res, ensure_ascii=False, indent=2), res.get("status") == "error"
+        if name == "loom_flywheel":
+            res = _http_post("/flywheel", arguments, timeout=60.0)
             return json.dumps(res, ensure_ascii=False, indent=2), res.get("status") == "error"
         return f"Unknown tool: {name}", True
     except urllib.error.HTTPError as e:

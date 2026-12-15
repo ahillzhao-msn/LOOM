@@ -298,6 +298,156 @@ def handle_solidify(p: dict) -> dict:
         LOCK.release()
 
 
+def handle_flywheel(p: dict) -> dict:
+    """Expose LOOM's E1-E5 flywheel, domain stats, KB audit, and centroid rebuild over HTTP."""
+    action = (p.get("action") or "status").strip().lower()
+    if action not in ("status", "audit", "rebuild_centroids", "trigger"):
+        return {"status": "error", "error": f"unknown flywheel action: {action}"}
+    if not STATE["ready"] or _rag_engine is None:
+        return {"status": "error", "error": "warming"}
+    if not LOCK.acquire(timeout=30.0):
+        return {"status": "error", "error": "busy"}
+    t = time.perf_counter()
+    try:
+        import numpy as np
+        from loom.config import get_config
+        from loom.knowledge.classify.domain_registry import DomainRegistry
+        from loom.knowledge.flywheel_events import EventChecker
+
+        cfg = get_config()
+        vs = _rag_engine._vs
+        ec = EventChecker(vs, _rag_engine)
+        centroids_path = cfg.data_dir / cfg.centroids_filename
+
+        def _all_domain_counts() -> dict[str, int]:
+            metas = vs._get_paged(None, include=["metadatas"]).get("metadatas") or []
+            counts: dict[str, int] = {}
+            for m in metas:
+                dom = str(m.get("domain") or "GENERAL") if isinstance(m, dict) else "GENERAL"
+                counts[dom] = counts.get(dom, 0) + 1
+            return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+
+        if action == "status":
+            counts = _all_domain_counts()
+            centroids = {}
+            if centroids_path.exists():
+                try:
+                    centroids = json.loads(centroids_path.read_text(encoding="utf-8"))
+                except Exception:
+                    centroids = {}
+            dr = DomainRegistry.instance()
+            return {
+                "status": "ok",
+                "action": "status",
+                "total_entries": sum(counts.values()),
+                "domain_counts": counts,
+                "centroids_count": len(centroids),
+                "registered_domains": dr.count,
+                "event_state": ec._state,
+                "ms": round((time.perf_counter() - t) * 1000),
+            }
+
+        if action == "audit":
+            from loom.analyzer.knowledge_audit import KbAuditor
+
+            report = KbAuditor(store=vs).audit()
+            issues = [
+                {
+                    "category": i.category,
+                    "severity": i.severity,
+                    "domain": i.domain,
+                    "description": i.description,
+                    "suggestion": i.suggestion,
+                }
+                for i in report.issues[:25]
+            ]
+            return {
+                "status": "ok",
+                "action": "audit",
+                "total_chunks": report.total_chunks,
+                "total_domains": report.total_domains,
+                "health_score": round(report.health_score, 3),
+                "summary": report.summary,
+                "issue_count": len(report.issues),
+                "issues": issues,
+                "ms": round((time.perf_counter() - t) * 1000),
+            }
+
+        if action == "rebuild_centroids":
+            col = vs._collection
+            total = col.count()
+            sums: dict[str, np.ndarray] = {}
+            counts: dict[str, int] = {}
+            offset = 0
+            batch_size = 2000
+            while offset < total:
+                batch = col.get(offset=offset, limit=batch_size, include=["embeddings", "metadatas"])
+                ids = batch.get("ids") or []
+                if not ids:
+                    break
+                embs = batch.get("embeddings")
+                metas = batch.get("metadatas") or []
+                for idx in range(len(ids)):
+                    meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
+                    dom = str(meta.get("domain") or "GENERAL")
+                    vec = np.asarray(embs[idx], dtype=np.float32)
+                    if dom not in sums:
+                        sums[dom] = vec.copy()
+                        counts[dom] = 1
+                    else:
+                        sums[dom] += vec
+                        counts[dom] += 1
+                offset += len(ids)
+
+            centroids_out: dict[str, dict] = {}
+            dr = DomainRegistry.instance()
+            for dom, vec_sum in sorted(sums.items(), key=lambda kv: -counts[kv[0]]):
+                norm_v = float(np.linalg.norm(vec_sum))
+                unit = (vec_sum / norm_v) if norm_v > 1e-12 else vec_sum
+                c_list = [round(float(x), 6) for x in unit.tolist()]
+                centroids_out[dom] = {"centroid": c_list, "count": counts[dom]}
+                dr.register_from_centroid(dom, c_list, count=counts[dom])
+            dr._save()
+            centroids_path.parent.mkdir(parents=True, exist_ok=True)
+            centroids_path.write_text(
+                json.dumps(centroids_out, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            ec._state["last_centroid_domains"] = list(centroids_out.keys())
+            ec._state["chunk_totals"] = dict(counts)
+            ec._save_state()
+            return {
+                "status": "ok",
+                "action": "rebuild_centroids",
+                "total_chunks": total,
+                "domains_updated": len(centroids_out),
+                "domain_counts": dict(sorted(counts.items(), key=lambda kv: -kv[1])),
+                "ms": round((time.perf_counter() - t) * 1000),
+            }
+
+        # action == "trigger"
+        target_domain = (p.get("domain") or "").strip()
+        events: list[dict] = []
+        if target_domain:
+            cnt = vs.count_by_domain(target_domain)
+            events.extend(ec.after_ingest(target_domain, cnt))
+        else:
+            for dom, cnt in _all_domain_counts().items():
+                events.extend(ec.after_ingest(dom, cnt))
+        if p.get("include_e5"):
+            e5 = ec.check_e5()
+            if e5:
+                events.append(e5)
+        return {
+            "status": "ok",
+            "action": "trigger",
+            "events": events,
+            "ms": round((time.perf_counter() - t) * 1000),
+        }
+    finally:
+        LOCK.release()
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
 class H(BaseHTTPRequestHandler):
@@ -318,7 +468,7 @@ class H(BaseHTTPRequestHandler):
                 "requests": STATE["requests"],
                 "entries": STATE["entries"],
                 "model": STATE["model"],
-                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify"],
+                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify", "/flywheel"],
                 "error": STATE["error"],
             })
         else:
@@ -326,7 +476,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         STATE["last"] = time.monotonic()
-        if self.path not in ("/pre_llm_call", "/query", "/solidify"):
+        if self.path not in ("/pre_llm_call", "/query", "/solidify", "/flywheel"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -353,6 +503,16 @@ class H(BaseHTTPRequestHandler):
             STATE["requests"] += 1
             total = round((time.perf_counter() - t) * 1000)
             log(f"solidify {total}ms status={out.get('status')} added={out.get('entries_added', 0)}")
+            return self._send(200, out)
+        if self.path == "/flywheel":
+            try:
+                out = handle_flywheel(payload)
+            except Exception as e:  # noqa: BLE001
+                out = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+                log(f"flywheel error: {e}")
+            STATE["requests"] += 1
+            total = round((time.perf_counter() - t) * 1000)
+            log(f"flywheel {total}ms action={payload.get('action', 'status')} status={out.get('status')}")
             return self._send(200, out)
         try:
             out = pre_llm_call(payload)
