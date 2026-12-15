@@ -1,0 +1,20 @@
+name: loom-hooks
+version: 1.0.0
+description: >
+  LOOM knowledge flywheel as native Hermes lifecycle hooks backed by the
+  single-instance LOOM sidecar (127.0.0.1:7790):
+    on_session_start -> non-blocking sidecar warm-up
+    pre_llm_call     -> HTTP /pre_llm_call context injection (0.8s budget)
+    pre_tool_call    -> observe tool path before write
+    post_tool_call   -> 6-condition new-tool filter -> HTTP /solidify
+    post_llm_call    -> lightweight YiCeNet flywheel reward signal
+    post_api_request -> accumulate per-session token usage
+author: LOOM Contributors
+hooks:
+  - on_session_start
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - post_llm_call
+  - post_api_request
+  - on_session_end

@@ -1,6 +1,7 @@
 """Unit tests for the unified LOOM multi-host plugin architecture."""
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from loom.plugins import (
     AntigravityPluginAdapter,
     ClaudeCodePluginAdapter,
     ClaudeDesktopPluginAdapter,
+    HermesPluginAdapter,
     HostPluginAdapter,
     McpStdioMixin,
     PluginSpec,
@@ -28,12 +30,16 @@ def test_abstract_base_cannot_be_instantiated():
 
 def test_registry_and_shared_inheritance():
     platforms = list_platforms()
-    assert platforms == ["antigravity", "claude-code", "claude-desktop"]
+    assert platforms == ["antigravity", "claude-code", "claude-desktop", "hermes"]
     adapters = get_all_adapters()
     for adapter in adapters:
         assert isinstance(adapter, HostPluginAdapter)
-        assert isinstance(adapter, McpStdioMixin)
-        assert "mcp" in adapter.capabilities
+        if adapter.platform_id == "hermes":
+            assert not isinstance(adapter, McpStdioMixin)
+            assert {"hooks", "sidecar-http"}.issubset(adapter.capabilities)
+        else:
+            assert isinstance(adapter, McpStdioMixin)
+            assert "mcp" in adapter.capabilities
     with pytest.raises(ValueError):
         get_adapter("unknown-host")
 
@@ -65,6 +71,9 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
         json.dumps({"mcpServers": {"existing": {"command": "echo"}}, "preferences": {"theme": "dark"}}),
         encoding="utf-8",
     )
+    hermes_plugins = tmp_path / "AppData" / "Local" / "hermes" / "plugins" / "loom-hooks"
+    hermes_plugins.mkdir(parents=True)
+    (hermes_plugins / "__init__.py").write_text("# legacy\n", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
 
     spec = PluginSpec()
@@ -82,12 +91,31 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "existing" in merged["mcpServers"]
     assert "loom" in merged["mcpServers"]
     assert desktop_cfg.with_suffix(".json.bak-pre-loom").exists()
+    # Verify Hermes backup and zero-side-effect register()
+    assert (hermes_plugins / "__init__.py.bak-pre-unified").exists()
+    spec_mod = importlib.util.spec_from_file_location("hermes_loom_hooks_test", hermes_plugins / "__init__.py")
+    assert spec_mod and spec_mod.loader
+    hmod = importlib.util.module_from_spec(spec_mod)
+    spec_mod.loader.exec_module(hmod)
+    registered: list[str] = []
+    spawned: list[bool] = []
+    monkeypatch.setattr(hmod, "_ensure_sidecar_bg", lambda: spawned.append(True))
+
+    class _Ctx:
+        def register_hook(self, name, fn):
+            registered.append(name)
+
+    hmod.register(_Ctx())
+    assert len(registered) == 7
+    assert spawned == []  # register() must remain side-effect free
 
 
 def test_export_repo_bundles_are_portable(tmp_path: Path):
     exported = export_repo_bundles(tmp_path)
-    assert set(exported.keys()) == {"antigravity", "claude-code", "claude-desktop"}
+    assert set(exported.keys()) == {"antigravity", "claude-code", "claude-desktop", "hermes"}
     assert (tmp_path / ".claude-plugin" / "marketplace.json").is_file()
+    assert (tmp_path / "integrations" / "hermes-plugin" / "__init__.py").is_file()
+    assert (tmp_path / "integrations" / "hermes-plugin" / "plugin.yaml").is_file()
 
     # Portable exports must use placeholders, never host-specific absolute paths
     for rel in (

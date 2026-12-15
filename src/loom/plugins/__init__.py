@@ -9,6 +9,7 @@ Concrete host subclasses:
   - AntigravityPluginAdapter  ("antigravity")
   - ClaudeCodePluginAdapter   ("claude-code")
   - ClaudeDesktopPluginAdapter("claude-desktop")
+  - HermesPluginAdapter       ("hermes")
 """
 from __future__ import annotations
 
@@ -25,17 +26,20 @@ from loom.plugins.base import (
 )
 from loom.plugins.claude_code import ClaudeCodePluginAdapter
 from loom.plugins.claude_desktop import ClaudeDesktopPluginAdapter
+from loom.plugins.hermes import HermesPluginAdapter
 
 _ADAPTER_CLASSES: dict[str, type[HostPluginAdapter]] = {
     "antigravity": AntigravityPluginAdapter,
     "claude-code": ClaudeCodePluginAdapter,
     "claude-desktop": ClaudeDesktopPluginAdapter,
+    "hermes": HermesPluginAdapter,
 }
 
 REPO_EXPORT_DIRS: dict[str, str] = {
     "antigravity": "integrations/antigravity-plugin",
     "claude-code": "integrations/claude-code-plugin",
     "claude-desktop": "integrations/claude-desktop",
+    "hermes": "integrations/hermes-plugin",
 }
 
 
@@ -87,6 +91,7 @@ __all__ = [
     "AntigravityPluginAdapter",
     "ClaudeCodePluginAdapter",
     "ClaudeDesktopPluginAdapter",
+    "HermesPluginAdapter",
     "REPO_EXPORT_DIRS",
     "list_platforms",
     "get_adapter",
