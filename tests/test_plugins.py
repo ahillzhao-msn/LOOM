@@ -34,12 +34,10 @@ def test_registry_and_shared_inheritance():
     adapters = get_all_adapters()
     for adapter in adapters:
         assert isinstance(adapter, HostPluginAdapter)
+        assert isinstance(adapter, McpStdioMixin)
+        assert "mcp" in adapter.capabilities
         if adapter.platform_id == "hermes":
-            assert not isinstance(adapter, McpStdioMixin)
             assert {"hooks", "sidecar-http"}.issubset(adapter.capabilities)
-        else:
-            assert isinstance(adapter, McpStdioMixin)
-            assert "mcp" in adapter.capabilities
     with pytest.raises(ValueError):
         get_adapter("unknown-host")
 
@@ -71,9 +69,12 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
         json.dumps({"mcpServers": {"existing": {"command": "echo"}}, "preferences": {"theme": "dark"}}),
         encoding="utf-8",
     )
-    hermes_plugins = tmp_path / "AppData" / "Local" / "hermes" / "plugins" / "loom-hooks"
+    hermes_home = tmp_path / "AppData" / "Local" / "hermes"
+    hermes_plugins = hermes_home / "plugins" / "loom-hooks"
     hermes_plugins.mkdir(parents=True)
     (hermes_plugins / "__init__.py").write_text("# legacy\n", encoding="utf-8")
+    hermes_cfg = hermes_home / "config.yaml"
+    hermes_cfg.write_text("# keep comment\nplugins:\n  enabled:\n    - loom-hooks\n", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
 
     spec = PluginSpec()
@@ -91,8 +92,16 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "existing" in merged["mcpServers"]
     assert "loom" in merged["mcpServers"]
     assert desktop_cfg.with_suffix(".json.bak-pre-loom").exists()
-    # Verify Hermes backup and zero-side-effect register()
+    # Verify Hermes backup, config.yaml MCP merge (comment preserved), and zero-side-effect register()
     assert (hermes_plugins / "__init__.py.bak-pre-unified").exists()
+    assert hermes_cfg.with_suffix(".yaml.bak-pre-loom").exists()
+    cfg_text = hermes_cfg.read_text(encoding="utf-8")
+    assert "# keep comment" in cfg_text
+    assert "mcp_servers:" in cfg_text
+    assert "loom:" in cfg_text
+    # Idempotent re-install must still verify cleanly
+    assert HermesPluginAdapter().install(spec, runtime, dry_run=False).installed is True
+    assert HermesPluginAdapter().verify(spec, runtime).ok is True
     spec_mod = importlib.util.spec_from_file_location("hermes_loom_hooks_test", hermes_plugins / "__init__.py")
     assert spec_mod and spec_mod.loader
     hmod = importlib.util.module_from_spec(spec_mod)
@@ -116,6 +125,7 @@ def test_export_repo_bundles_are_portable(tmp_path: Path):
     assert (tmp_path / ".claude-plugin" / "marketplace.json").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "__init__.py").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "plugin.yaml").is_file()
+    assert (tmp_path / "integrations" / "hermes-plugin" / "mcp_servers.example.yaml").is_file()
 
     # Portable exports must use placeholders, never host-specific absolute paths
     for rel in (

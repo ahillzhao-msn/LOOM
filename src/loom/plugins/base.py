@@ -218,6 +218,58 @@ class McpStdioMixin:
             encoding="utf-8",
         )
 
+    @staticmethod
+    def merge_mcp_into_yaml_file(
+        config_path: Path,
+        server_name: str,
+        entry: dict[str, Any],
+        *,
+        section_key: str = "mcp_servers",
+        backup: bool = True,
+    ) -> None:
+        """Merge a single MCP server entry into a YAML config file (e.g. Hermes config.yaml).
+
+        Preserves existing file comments and ordering when appending a brand-new
+        top-level section; falls back to full YAML round-trip when updating an
+        already-present section.
+        """
+        import yaml
+
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        raw = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        data = yaml.safe_load(raw) if raw.strip() else {}
+        if not isinstance(data, dict):
+            data = {}
+        if backup and config_path.exists():
+            bak = config_path.with_suffix(config_path.suffix + ".bak-pre-loom")
+            if not bak.exists():
+                shutil.copy2(config_path, bak)
+
+        if section_key not in data:
+            block = yaml.safe_dump(
+                {section_key: {server_name: entry}},
+                sort_keys=False,
+                allow_unicode=True,
+                default_flow_style=False,
+            )
+            sep = "" if (not raw or raw.endswith("\n")) else "\n"
+            combined = raw + sep + "\n" + block
+            # Validate merged YAML before writing
+            parsed = yaml.safe_load(combined)
+            assert isinstance(parsed, dict) and server_name in (parsed.get(section_key) or {})
+            config_path.write_text(combined, encoding="utf-8")
+            return
+
+        section = data.get(section_key)
+        if not isinstance(section, dict):
+            section = {}
+            data[section_key] = section
+        section[server_name] = entry
+        config_path.write_text(
+            yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False),
+            encoding="utf-8",
+        )
+
 
 class HostPluginAdapter(ABC):
     """Abstract base class defining the plugin contract for any AI host platform."""
