@@ -1,0 +1,18 @@
+{
+  "name": "loom",
+  "version": "1.0.0",
+  "description": "Local semantic RAG and knowledge flywheel via the single-instance LOOM sidecar (ONNX multilingual-e5-small + ChromaDB), saving cloud tokens on SAP, IID, GIS, and local project queries.",
+  "author": {
+    "name": "LOOM Contributors"
+  },
+  "repository": "https://github.com/ahillzhao-msn/LOOM",
+  "license": "MIT",
+  "keywords": [
+    "loom",
+    "rag",
+    "mcp",
+    "chromadb",
+    "onnx",
+    "knowledge-base"
+  ]
+}

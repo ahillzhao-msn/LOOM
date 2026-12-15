@@ -1,0 +1,40 @@
+{
+  "manifest_version": "0.3",
+  "name": "loom",
+  "display_name": "LOOM Local RAG",
+  "version": "1.0.0",
+  "description": "Local semantic RAG and knowledge flywheel via the single-instance LOOM sidecar (ONNX multilingual-e5-small + ChromaDB), saving cloud tokens on SAP, IID, GIS, and local project queries.",
+  "author": {
+    "name": "LOOM Contributors",
+    "url": "https://github.com/ahillzhao-msn/LOOM"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "python",
+    "entry_point": "server/mcp_server.py",
+    "mcp_config": {
+      "command": "<PATH_TO_PYTHON3>",
+      "args": [
+        "<HOME>/.loom/sidecar/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "loom_query",
+      "description": "Semantic search over local LOOM RAG knowledge base"
+    },
+    {
+      "name": "loom_solidify",
+      "description": "Persist verified insights into LOOM ChromaDB"
+    },
+    {
+      "name": "loom_health",
+      "description": "Check LOOM sidecar health and auto-start if idle"
+    }
+  ]
+}

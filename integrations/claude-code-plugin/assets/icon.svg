@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <!-- Deep jewel-toned medallion backdrop for consistent contrast on both light and dark UIs -->
+    <radialGradient id="bgGrad" cx="38%" cy="30%" r="78%">
+      <stop offset="0%" stop-color="#1E2554"/>
+      <stop offset="58%" stop-color="#111633"/>
+      <stop offset="100%" stop-color="#090D22"/>
+    </radialGradient>
+
+    <!-- Iridescent outer rim -->
+    <linearGradient id="rimGrad" x1="28" y1="28" x2="228" y2="228" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+
+    <!-- Vertical warp thread gradient -->
+    <linearGradient id="warpGrad" x1="128" y1="54" x2="128" y2="202" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+
+    <!-- Horizontal hexagram weft bar gradient -->
+    <linearGradient id="weftGrad" x1="56" y1="128" x2="200" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="50%" stop-color="#F1F5F9"/>
+      <stop offset="100%" stop-color="#C7D2FE"/>
+    </linearGradient>
+
+    <!-- Luminous golden weaver's shuttle -->
+    <linearGradient id="shuttleGrad" x1="-38" y1="0" x2="38" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="45%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#FEF08A"/>
+    </linearGradient>
+
+    <!-- Golden filament trail -->
+    <linearGradient id="trailGrad" x1="56" y1="184" x2="196" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.25"/>
+      <stop offset="45%" stop-color="#FBBF24" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FEF08A" stop-opacity="1"/>
+    </linearGradient>
+
+    <!-- Soft ambient glow behind center weave -->
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.26"/>
+      <stop offset="65%" stop-color="#6366F1" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Golden shuttle halo -->
+    <radialGradient id="goldGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FBBF24" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer badge with ~11% transparent safe margin around all four sides -->
+  <rect x="28" y="28" width="200" height="200" rx="46" fill="url(#bgGrad)"/>
+  <rect x="29.5" y="29.5" width="197" height="197" rx="44.5" stroke="url(#rimGrad)" stroke-width="3"/>
+
+  <!-- Subtle inner atmospheric glow -->
+  <circle cx="128" cy="128" r="82" fill="url(#coreGlow)"/>
+
+  <!-- 1. Continuous vertical warp threads (4 neural/loom columns at x = 76, 110, 146, 180) -->
+  <g stroke="url(#warpGrad)" stroke-width="5" stroke-linecap="round">
+    <line x1="76" y1="56" x2="76" y2="200"/>
+    <line x1="110" y1="56" x2="110" y2="200"/>
+    <line x1="146" y1="56" x2="146" y2="200"/>
+    <line x1="180" y1="56" x2="180" y2="200"/>
+  </g>
+
+  <!-- Warp anchor pins (vector nodes at top and bottom) -->
+  <g fill="#7DD3FC">
+    <circle cx="76" cy="54" r="3.2"/>
+    <circle cx="110" cy="54" r="3.2"/>
+    <circle cx="146" cy="54" r="3.2"/>
+    <circle cx="180" cy="54" r="3.2"/>
+    <circle cx="76" cy="202" r="3.2"/>
+    <circle cx="110" cy="202" r="3.2"/>
+    <circle cx="146" cy="202" r="3.2"/>
+    <circle cx="180" cy="202" r="3.2"/>
+  </g>
+
+  <!-- 2. Horizontal weft bars forming I Ching Hexagram 63 (Ji Ji: alternating Yin/Yang lines) -->
+  <!-- Dark knockout halo for clean weaving separation -->
+  <g stroke="#0F1530" stroke-width="14" stroke-linecap="round">
+    <!-- Row 0 (y=73): Yin (broken) -->
+    <line x1="58" y1="73" x2="117" y2="73"/>
+    <line x1="139" y1="73" x2="198" y2="73"/>
+    <!-- Row 1 (y=95): Yang (solid) -->
+    <line x1="58" y1="95" x2="198" y2="95"/>
+    <!-- Row 2 (y=117): Yin (broken) -->
+    <line x1="58" y1="117" x2="117" y2="117"/>
+    <line x1="139" y1="117" x2="198" y2="117"/>
+    <!-- Row 3 (y=139): Yang (solid) -->
+    <line x1="58" y1="139" x2="198" y2="139"/>
+    <!-- Row 4 (y=161): Yin (broken) -->
+    <line x1="58" y1="161" x2="117" y2="161"/>
+    <line x1="139" y1="161" x2="198" y2="161"/>
+    <!-- Row 5 (y=183): Yang (solid) -->
+    <line x1="58" y1="183" x2="198" y2="183"/>
+  </g>
+
+  <!-- Weft foreground strokes -->
+  <g stroke="url(#weftGrad)" stroke-width="8.5" stroke-linecap="round">
+    <line x1="58" y1="73" x2="117" y2="73"/>
+    <line x1="139" y1="73" x2="198" y2="73"/>
+    <line x1="58" y1="95" x2="198" y2="95"/>
+    <line x1="58" y1="117" x2="117" y2="117"/>
+    <line x1="139" y1="117" x2="198" y2="117"/>
+    <line x1="58" y1="139" x2="198" y2="139"/>
+    <line x1="58" y1="161" x2="117" y2="161"/>
+    <line x1="139" y1="161" x2="198" y2="161"/>
+    <line x1="58" y1="183" x2="198" y2="183"/>
+  </g>
+
+  <!-- 3. Alternating over-weft warp crossings to create genuine plain-weave interlock -->
+  <!-- Dark knockout over weft at (row + col) % 2 == 0 -->
+  <g stroke="#0F1530" stroke-width="10.5" stroke-linecap="butt">
+    <!-- Row 0 (y=73): cols 0 (x=76), 2 (x=146) -->
+    <line x1="76" y1="65" x2="76" y2="81"/>
+    <line x1="146" y1="65" x2="146" y2="81"/>
+    <!-- Row 1 (y=95): cols 1 (x=110), 3 (x=180) -->
+    <line x1="110" y1="87" x2="110" y2="103"/>
+    <line x1="180" y1="87" x2="180" y2="103"/>
+    <!-- Row 2 (y=117): cols 0 (x=76), 2 (x=146) -->
+    <line x1="76" y1="109" x2="76" y2="125"/>
+    <line x1="146" y1="109" x2="146" y2="125"/>
+    <!-- Row 3 (y=139): cols 1 (x=110), 3 (x=180) -->
+    <line x1="110" y1="131" x2="110" y2="147"/>
+    <line x1="180" y1="131" x2="180" y2="147"/>
+    <!-- Row 4 (y=161): cols 0 (x=76), 2 (x=146) -->
+    <line x1="76" y1="153" x2="76" y2="169"/>
+    <line x1="146" y1="153" x2="146" y2="169"/>
+    <!-- Row 5 (y=183): cols 1 (x=110), 3 (x=180) -->
+    <line x1="110" y1="175" x2="110" y2="191"/>
+    <line x1="180" y1="175" x2="180" y2="191"/>
+  </g>
+  <!-- Luminous warp bridges over weft -->
+  <g stroke="url(#warpGrad)" stroke-width="5" stroke-linecap="round">
+    <line x1="76" y1="64" x2="76" y2="82"/>
+    <line x1="146" y1="64" x2="146" y2="82"/>
+    <line x1="110" y1="86" x2="110" y2="104"/>
+    <line x1="180" y1="86" x2="180" y2="104"/>
+    <line x1="76" y1="108" x2="76" y2="126"/>
+    <line x1="146" y1="108" x2="146" y2="126"/>
+    <line x1="110" y1="130" x2="110" y2="148"/>
+    <line x1="180" y1="130" x2="180" y2="148"/>
+    <line x1="76" y1="152" x2="76" y2="170"/>
+    <line x1="146" y1="152" x2="146" y2="170"/>
+    <line x1="110" y1="174" x2="110" y2="192"/>
+    <line x1="180" y1="174" x2="180" y2="192"/>
+  </g>
+
+  <!-- 4. Golden weaver's shuttle & glowing semantic filament threading diagonally through the hexagram -->
+  <circle cx="144" cy="116" r="46" fill="url(#goldGlow)"/>
+
+  <!-- Separation shadow behind filament -->
+  <path d="M 52 184 C 82 174, 96 144, 128 128 C 154 114, 174 96, 200 72"
+        stroke="#090D22" stroke-width="11" stroke-linecap="round" opacity="0.88"/>
+  <!-- Glowing silk filament -->
+  <path d="M 52 184 C 82 174, 96 144, 128 128 C 154 114, 174 96, 200 72"
+        stroke="url(#trailGrad)" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Sculpted boat-shuttle centered near (136, 122), rotated -34 deg -->
+  <g transform="translate(136, 122) rotate(-34)">
+    <!-- Dark silhouette halo so shuttle pops crisply against white weft bars -->
+    <path d="M -42 0 C -22 -17, 22 -17, 42 0 C 22 17, -22 17, -42 0 Z"
+          fill="#090D22" stroke="#090D22" stroke-width="7" stroke-linejoin="round"/>
+    <!-- Golden shuttle body -->
+    <path d="M -39 0 C -20 -15, 20 -15, 39 0 C 20 15, -20 15, -39 0 Z"
+          fill="url(#shuttleGrad)" stroke="#FEF9C3" stroke-width="1.5"/>
+    <!-- Inner bobbin cavity (deep indigo) -->
+    <path d="M -18 0 C -9 -6.5, 9 -6.5, 18 0 C 9 6.5, -9 6.5, -18 0 Z"
+          fill="#111633"/>
+    <!-- Glowing knowledge spool / core inside bobbin -->
+    <ellipse cx="0" cy="0" rx="8.5" ry="3.2" fill="#38BDF8"/>
+    <circle cx="0" cy="0" r="2.2" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Flywheel spark nodes (Recall -> Reason -> Solidify) -->
+  <g>
+    <!-- Leading star spark at shuttle tip trajectory -->
+    <path d="M 199 64 L 201.8 70.2 L 208 73 L 201.8 75.8 L 199 82 L 196.2 75.8 L 190 73 L 196.2 70.2 Z"
+          fill="#FEF08A"/>
+    <!-- Mid-trail memory spark -->
+    <circle cx="88" cy="160" r="4" fill="#FBBF24" stroke="#090D22" stroke-width="2"/>
+    <!-- Origin anchor spark -->
+    <circle cx="54" cy="183" r="3.5" fill="#FB923C"/>
+  </g>
+</svg>

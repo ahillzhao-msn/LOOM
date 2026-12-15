@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "loom": {
+      "command": "<PATH_TO_PYTHON3>",
+      "args": [
+        "<HOME>/.loom/sidecar/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
