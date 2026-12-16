@@ -66,3 +66,22 @@ def test_clean_noise_general():
     assert "[The]" not in result
     assert "|®|" not in result
     assert "\n\n\n\n" not in result
+
+
+def test_consistency_allows_upper_snake_case_digits():
+    """Alphanumeric UPPER_SNAKE_CASE domains such as SAP_UI5 must pass domain naming check."""
+    from unittest.mock import MagicMock
+    from loom.analyzer.knowledge_audit import _check_consistency
+
+    ins = MagicMock()
+    ins.all_data.return_value = {"documents": [], "ids": [], "metadatas": []}
+    ins.domain_stats.return_value = {
+        "SAP_UI5": {"count": 10},
+        "SAP_PM": {"count": 10},
+        "YiCeNet": {"count": 1},
+    }
+    issues = _check_consistency(ins)
+    flagged = [i.domain for i in issues]
+    assert "SAP_UI5" not in flagged
+    assert "SAP_PM" not in flagged
+    assert "YiCeNet" in flagged

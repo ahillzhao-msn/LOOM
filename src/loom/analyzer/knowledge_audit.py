@@ -328,11 +328,11 @@ def _check_consistency(ins: KbInspector) -> list[KbIssue]:
         ))
 
     # 異常域名（含空格、非底線大寫字母）
-    # UPPER_SNAKE_CASE 如 SAP_PM/ABAP 是合規範的
+    # UPPER_SNAKE_CASE 如 SAP_PM/ABAP/SAP_UI5 是合規範的
     stats = ins.domain_stats()
     suspicious_domains = [
         d for d in stats if re.search(r'\s', d) or (
-            re.search(r'[A-Z]', d) and not re.match(r'^[A-Z][A-Z_]*$', d)
+            re.search(r'[A-Z]', d) and not re.match(r'^[A-Z][A-Z0-9_]*$', d)
         )
     ]
     for d in suspicious_domains:
