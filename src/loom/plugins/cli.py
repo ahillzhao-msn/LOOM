@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
                 "supports_hooks": adapter.supports_hooks,
                 "supports_auto_relay": adapter.supports_auto_relay,
                 "supports_midturn_relay": adapter.supports_midturn_relay,
+                "supports_idle_wakeup": adapter.supports_idle_wakeup,
                 "supports_compaction_hooks": adapter.supports_compaction_hooks,
                 "hook_events": list(adapter.hook_events()),
                 "target": str(target) if target else None,

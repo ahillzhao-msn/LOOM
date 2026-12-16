@@ -26,6 +26,8 @@ CAP_SIDECAR_HTTP = "sidecar-http"
 CAP_AUTO_INJECT = "auto-inject"
 CAP_RELAY_AUTO = "relay-auto"
 CAP_MIDTURN_RELAY = "midturn-relay"
+CAP_IDLE_WAKEUP = "idle-wakeup"
+CAP_NATIVE_PLUGIN = "native-plugin"
 CAP_COMPACTION_HOOKS = "compaction-hooks"
 CAP_MARKETPLACE = "marketplace"
 CAP_CLI_VALIDATE = "cli-validate"
@@ -363,6 +365,11 @@ class HostPluginAdapter(ABC):
     def supports_midturn_relay(self) -> bool:
         """Whether peer relay messages inject mid-turn after tool execution without user input."""
         return CAP_MIDTURN_RELAY in self.capabilities
+
+    @property
+    def supports_idle_wakeup(self) -> bool:
+        """Whether peer relay messages can wake an idle agent session autonomously."""
+        return CAP_IDLE_WAKEUP in self.capabilities
 
     @property
     def supports_compaction_hooks(self) -> bool:

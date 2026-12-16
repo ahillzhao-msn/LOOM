@@ -1,18 +1,29 @@
-"""DeepSeek Harness (dsh) host plugin adapter (Cordis MCP + Claude-Code hook bridge + skill)."""
+"""DeepSeek Harness (dsh) native Cordis plugin adapter.
+
+Ships a zero-dependency native ESM Cordis plugin (~/.dsh/plugins/loom/index.mjs)
+that integrates directly with DSH's in-process extension seams instead of spawning
+Python hook subprocesses or stdio MCP bridges:
+  - ctx.tools.register(...)  -> native loom_query / loom_solidify / loom_health / loom_flywheel / loom_relay
+  - agent/session-start      -> registers ephemeral relay + starts background long-poll idle wakeup (agent.steer)
+  - agent/pre-step           -> in-process HTTP /pre_llm_call RAG injection (<800ms budget)
+  - agent.ctx.effect         -> deterministic /relay close cleanup on session disposal
+  - ~/.dsh/skills/loom-rag   -> live-watched SKILL.md via @deepseek-ai/dsh-skill-filesystem
+"""
 from __future__ import annotations
 
-import json
 import os
-import py_compile
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from loom.plugins.base import (
     CAP_AUTO_INJECT,
     CAP_HOOKS,
+    CAP_IDLE_WAKEUP,
     CAP_MCP,
     CAP_MIDTURN_RELAY,
+    CAP_NATIVE_PLUGIN,
     CAP_RELAY_AUTO,
     CAP_SIDECAR_HTTP,
     CAP_SKILLS,
@@ -25,19 +36,16 @@ from loom.plugins.base import (
     VerifyReport,
 )
 
+_LEGACY_BRIDGE_IDS = frozenset({"mcp-loom", "hooks-loom"})
+
 
 class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
-    """Packages LOOM for DeepSeek Harness (dsh) via Cordis profile patch + live skill + hooks.
-
-    Uses DSH's first-party Cordis plugins already bundled in ~/.dsh/profiles:
-      1. @deepseek-ai/dsh-mcp-client        -> mounts mcp__loom__* tools over stdio
-      2. @deepseek-ai/dsh-hooks-claude-code -> runs LOOM hooks (SessionStart, UserPromptSubmit, PostToolUse, Stop)
-      3. @deepseek-ai/dsh-skill-filesystem  -> auto-discovers ~/.dsh/skills/loom-rag/SKILL.md (live watched)
-    """
+    """Packages LOOM as a first-class native Cordis plugin for DeepSeek Harness (dsh)."""
 
     platform_id = "deepseek-harness"
     display_name = "DeepSeek Harness (dsh)"
     capabilities = frozenset({
+        CAP_NATIVE_PLUGIN,
         CAP_MCP,
         CAP_SKILLS,
         CAP_HOOKS,
@@ -45,10 +53,11 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         CAP_AUTO_INJECT,
         CAP_RELAY_AUTO,
         CAP_MIDTURN_RELAY,
+        CAP_IDLE_WAKEUP,
     })
 
     def hook_events(self) -> tuple[str, ...]:
-        return ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
+        return ("agent/session-start", "agent/pre-step", "relay/idle-wakeup", "agent/dispose")
 
     def detect_dsh_home(self, runtime: RuntimeEnv) -> Path | None:
         env_home = os.environ.get("DSH_HOME", "").strip()
@@ -83,60 +92,19 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             return patches[0]
         return dsh_home / "plugins" / "loom"
 
-    def _build_hooks_manifest(self, runtime: RuntimeEnv, *, portable: bool = False) -> dict[str, Any]:
-        py_cmd = self.hook_python_cmd(runtime, portable=portable)
-        hooks_map = {
-            ev: [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f'"{py_cmd}" "${{CLAUDE_PLUGIN_ROOT}}/hooks/loom_hook.py" {ev}',
-                            "timeout": 5,
-                        }
-                    ]
-                }
-            ]
-            for ev in self.hook_events()
-        }
-        return {
-            "description": "LOOM sidecar auto-register, passive RAG/relay injection, and mid-turn steering for DeepSeek Harness.",
-            "hooks": hooks_map,
-        }
-
-    def _build_patch_rows(
-        self,
-        spec: PluginSpec,
-        runtime: RuntimeEnv,
-        plugin_root: str,
-        *,
-        portable: bool = False,
-    ) -> list[dict[str, Any]]:
-        mcp_entry = self.build_mcp_entry(runtime, portable=portable)
-        env = dict(mcp_entry["env"])
-        env["LOOM_HOST"] = self.platform_id
-        hooks_path = f"{plugin_root}/hooks/hooks.json"
+    def _build_patch_rows(self, spec: PluginSpec) -> list[dict[str, Any]]:
         return [
             {
-                "id": f"mcp-{spec.mcp_server_name}",
-                "name": "@deepseek-ai/dsh-mcp-client",
+                "id": spec.name,
+                "name": "../../plugins/loom/index.mjs",
                 "config": {
-                    "serverName": spec.mcp_server_name,
-                    "transport": "stdio",
-                    "command": mcp_entry["command"],
-                    "args": mcp_entry["args"],
-                    "env": env,
+                    "sidecarPort": spec.sidecar_port,
+                    "enableAutoRag": True,
+                    "enableIdleWakeup": True,
+                    "ragBudgetMs": 800,
+                    "relayWaitSec": 20,
                 },
-            },
-            {
-                "id": f"hooks-{spec.name}",
-                "name": "@deepseek-ai/dsh-hooks-claude-code",
-                "config": {
-                    "configPath": hooks_path,
-                    "pluginRoot": plugin_root,
-                    "defaultTimeoutMs": 5000,
-                },
-            },
+            }
         ]
 
     @staticmethod
@@ -146,7 +114,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         *,
         backup: bool = True,
     ) -> None:
-        """Idempotently merge LOOM insert rows into a Cordis patch YAML list without dropping siblings."""
+        """Idempotently merge native LOOM Cordis row while migrating away legacy bridge rows."""
         import yaml
 
         patch_path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,15 +128,14 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         if not isinstance(data, list):
             data = []
 
-        target_ids = {r["id"] for r in rows}
-        # Strip any prior LOOM rows across existing insert blocks while preserving all other entries
+        managed_ids = {r["id"] for r in rows} | set(_LEGACY_BRIDGE_IDS)
         cleaned_entries: list[Any] = []
         for entry in data:
             if isinstance(entry, dict) and isinstance(entry.get("insert"), list):
                 kept = [
                     item
                     for item in entry["insert"]
-                    if not (isinstance(item, dict) and item.get("id") in target_ids)
+                    if not (isinstance(item, dict) and item.get("id") in managed_ids)
                 ]
                 if kept:
                     new_entry = dict(entry)
@@ -179,7 +146,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
 
         cleaned_entries.append({"insert": rows})
         header = (
-            "# Cordis profile patch layer (managed LOOM rows: mcp-loom, hooks-loom).\n"
+            "# Cordis profile patch layer (native LOOM plugin: id=loom).\n"
             "# Preserves all non-LOOM entries; live-reloaded when patchReload: live.\n"
         )
         rendered = header + yaml.safe_dump(
@@ -192,15 +159,484 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         assert isinstance(parsed, list)
         patch_path.write_text(rendered, encoding="utf-8")
 
+    @staticmethod
+    def _render_cordis_plugin_mjs(spec: PluginSpec) -> str:
+        port = spec.sidecar_port
+        default_top_k = spec.default_top_k
+        default_min_score = spec.default_min_score
+        return f'''/**
+ * Native DeepSeek Harness (Cordis) plugin for LOOM Local RAG & Ephemeral Cross-Host Relay.
+ *
+ * Generated from loom.plugins.DeepSeekHarnessPluginAdapter.
+ * Zero external npm dependencies (pure Node.js stdlib + native fetch).
+ *
+ * Capabilities:
+ *   - Native ctx.tools registration (loom_query, loom_solidify, loom_health, loom_flywheel, loom_relay)
+ *   - In-process agent/pre-step RAG injection (<800ms budget, skips plugin-steered turns)
+ *   - True idle-agent wakeup via per-agent long-poll (/relay poll) + agent.steer(...)
+ *   - Deterministic /relay close cleanup on agent disposal and plugin reload
+ */
+import {{ randomUUID }} from "node:crypto";
+import {{ spawn }} from "node:child_process";
+import {{ existsSync, readFileSync }} from "node:fs";
+import {{ homedir }} from "node:os";
+import {{ basename, dirname, join }} from "node:path";
+
+export const name = "loom";
+export const inject = ["tools"];
+
+const HOST_NAME = "deepseek-harness";
+const SIDECAR_DIR = join(homedir(), ".loom", "sidecar");
+const PLUGIN_SOURCE = Object.freeze({{ kind: "plugin", plugin: "loom" }});
+const TEXT_OUTPUT = Object.freeze({{
+  schema: {{
+    type: "object",
+    properties: {{ text: {{ type: "string" }} }},
+    required: ["text"],
+    additionalProperties: false,
+  }},
+  render(_args, value) {{
+    return [{{ type: "text", text: String(value?.text ?? "") }}];
+  }},
+}});
+
+let lastSpawnMs = 0;
+
+function deepFreeze(obj) {{
+  if (obj && typeof obj === "object" && !Object.isFrozen(obj)) {{
+    Object.freeze(obj);
+    for (const v of Object.values(obj)) deepFreeze(v);
+  }}
+  return obj;
+}}
+
+function makePluginMessage(text) {{
+  return deepFreeze({{
+    id: randomUUID(),
+    role: "user",
+    content: [{{ type: "text", text }}],
+    source: PLUGIN_SOURCE,
+  }});
+}}
+
+function loadSidecarCfg() {{
+  try {{
+    return JSON.parse(readFileSync(join(SIDECAR_DIR, "config.json"), "utf8"));
+  }} catch {{
+    return {{}};
+  }}
+}}
+
+function resolveBaseUrl(config) {{
+  if (config?.sidecarUrl) return String(config.sidecarUrl).replace(/\\/+$/, "");
+  const cfg = loadSidecarCfg();
+  const port = Number(config?.sidecarPort ?? cfg.port ?? {port});
+  return `http://127.0.0.1:${{port}}`;
+}}
+
+function resolveWorkspace(agent) {{
+  const cwd = agent?.session?.header?.cwd;
+  return typeof cwd === "string" && cwd.trim() ? basename(cwd.trim()) : "";
+}}
+
+function extractBlocksText(messages) {{
+  const parts = [];
+  for (const m of messages || []) {{
+    if (m?.source?.kind === "plugin") continue;
+    for (const block of m?.content || []) {{
+      if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {{
+        parts.push(block.text.trim());
+      }}
+    }}
+  }}
+  return parts.join("\\n").trim();
+}}
+
+function formatRelayMessages(msgs) {{
+  if (!Array.isArray(msgs) || msgs.length === 0) return "";
+  const lines = ["▎Ephemeral Peer Relay (in-memory only, session-scoped):"];
+  for (const m of msgs) {{
+    const ts = new Date((Number(m.ts) || Date.now() / 1000) * 1000).toTimeString().slice(0, 8);
+    const sender = `${{m.from_host || "peer"}}:${{m.from_session || "?"}}`;
+    const ws = m.from_workspace ? ` (${{m.from_workspace}})` : "";
+    const topic = m.topic ? ` [${{m.topic}}]` : "";
+    lines.push(`- [${{ts}}] from ${{sender}}${{ws}}${{topic}}: ${{m.message || ""}}`);
+  }}
+  return lines.join("\\n");
+}}
+
+function formatQueryResults(data) {{
+  if (data?.error) return `LOOM query error: ${{data.error}}`;
+  const results = Array.isArray(data?.results) ? data.results : [];
+  if (results.length === 0) {{
+    return `No LOOM matches found for query: ${{data?.query || ""}} (${{data?.ms || 0}}ms)`;
+  }}
+  const lines = [`LOOM RAG: ${{results.length}} match(es) in ${{data.ms || 0}}ms for "${{data.query || ""}}"`];
+  results.forEach((item, idx) => {{
+    const meta = [`domain=${{item.domain || "GENERAL"}}`, `score=${{Number(item.score || 0).toFixed(4)}}`];
+    if (item.source) meta.push(`source=${{item.source}}`);
+    if (item.heading) meta.push(`heading=${{item.heading}}`);
+    lines.push(`\\n[${{idx + 1}}] ${{meta.join(" | ")}}`);
+    lines.push(String(item.content || ""));
+  }});
+  return lines.join("\\n");
+}}
+
+function buildTimeoutSignal(timeoutMs, outerSignal) {{
+  const tSig = AbortSignal.timeout(timeoutMs);
+  if (!outerSignal) return tSig;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([outerSignal, tSig]);
+  return outerSignal;
+}}
+
+async function httpGetJson(baseUrl, path, timeoutMs = 1000, outerSignal) {{
+  try {{
+    const res = await fetch(`${{baseUrl}}${{path}}`, {{
+      method: "GET",
+      signal: buildTimeoutSignal(timeoutMs, outerSignal),
+    }});
+    if (!res.ok) return null;
+    return await res.json();
+  }} catch {{
+    return null;
+  }}
+}}
+
+async function httpPostJson(baseUrl, path, payload, timeoutMs = 15000, outerSignal) {{
+  try {{
+    const res = await fetch(`${{baseUrl}}${{path}}`, {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json; charset=utf-8" }},
+      body: JSON.stringify(payload),
+      signal: buildTimeoutSignal(timeoutMs, outerSignal),
+    }});
+    if (!res.ok) return null;
+    return await res.json();
+  }} catch {{
+    return null;
+  }}
+}}
+
+function spawnSidecar() {{
+  const now = Date.now();
+  if (now - lastSpawnMs < 60_000) return false;
+  lastSpawnMs = now;
+  const cfg = loadSidecarCfg();
+  const py = cfg.python;
+  const server = join(SIDECAR_DIR, "server.py");
+  if (!py || !existsSync(py) || !existsSync(server)) return false;
+
+  const env = {{}};
+  const drop = new Set([
+    "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSTARTUP",
+    "__PYVENV_LAUNCHER__", "UV_PYTHON", "PYTHONSAFEPATH", "PYTHONUSERBASE",
+  ]);
+  for (const [k, v] of Object.entries(process.env)) {{
+    if (!drop.has(k.toUpperCase()) && v !== undefined) env[k] = v;
+  }}
+  env.PYTHONNOUSERSITE = "1";
+
+  let exe = py;
+  if (process.platform === "win32") {{
+    try {{
+      const cfgPath = join(dirname(dirname(py)), "pyvenv.cfg");
+      if (existsSync(cfgPath)) {{
+        const line = readFileSync(cfgPath, "utf8")
+          .split(/\\r?\\n/)
+          .find((ln) => ln.toLowerCase().startsWith("home"));
+        if (line) {{
+          const basew = join(line.split("=")[1].trim(), "pythonw.exe");
+          if (existsSync(basew)) {{
+            exe = basew;
+            env.__PYVENV_LAUNCHER__ = py;
+          }}
+        }}
+      }}
+    }} catch {{
+      // Fallback to configured venv python
+    }}
+  }}
+
+  try {{
+    const child = spawn(exe, [server], {{
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env,
+    }});
+    child.unref();
+    return true;
+  }} catch {{
+    return false;
+  }}
+}}
+
+function sleep(ms, signal) {{
+  return new Promise((resolve) => {{
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {{
+      clearTimeout(timer);
+      resolve();
+    }}, {{ once: true }});
+  }});
+}}
+
+async function ensureReady(baseUrl, waitMs = 20_000, signal) {{
+  let health = await httpGetJson(baseUrl, "/health", 500, signal);
+  if (health?.ready) return health;
+  if (!health) spawnSidecar();
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline && !signal?.aborted) {{
+    await sleep(400, signal);
+    health = await httpGetJson(baseUrl, "/health", 1000, signal);
+    if (health?.ready) return health;
+  }}
+  return health;
+}}
+
+function buildToolDefinitions(baseUrl) {{
+  return [
+    {{
+      name: "loom_query",
+      description:
+        "Semantic search over local LOOM RAG knowledge base (SAP, IID, GIS, PROJECT_LOOM, PROJECT_GO, PROJECT_YICENET, PROJECT_SSRS). Fast (~25ms) local retrieval to save cloud tokens.",
+      parameters: {{
+        type: "object",
+        properties: {{
+          query: {{ type: "string", description: "Natural-language search query." }},
+          top_k: {{ type: "integer", description: "Max chunks (1-10, default {default_top_k}).", default: {default_top_k} }},
+          domain: {{ type: "string", description: "Optional domain filter (e.g. SAP_PM, SAP_SCM, PROJECT_LOOM, PROJECT_SSRS)." }},
+          min_score: {{ type: "number", description: "Minimum cosine similarity (default {default_min_score}).", default: {default_min_score} }},
+        }},
+        required: ["query"],
+      }},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {{
+        await ensureReady(baseUrl, 20_000, exec?.signal);
+        const res = await httpPostJson(baseUrl, "/query", args || {{}}, 15_000, exec?.signal);
+        return {{ text: res ? formatQueryResults(res) : "LOOM sidecar unavailable." }};
+      }},
+    }},
+    {{
+      name: "loom_solidify",
+      description:
+        "Persist a verified pure-English architectural decision, bug root cause, or reusable insight into LOOM ChromaDB.",
+      parameters: {{
+        type: "object",
+        properties: {{
+          insight: {{ type: "string", description: "Concise, self-contained English knowledge note." }},
+          domain: {{ type: "string", description: "Target domain (e.g. PROJECT_LOOM, SAP_PM, GENERAL).", default: "GENERAL" }},
+          title: {{ type: "string", description: "Optional short title." }},
+          source: {{ type: "string", description: "Origin tag (default: deepseek-harness).", default: HOST_NAME }},
+        }},
+        required: ["insight"],
+      }},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {{
+        await ensureReady(baseUrl, 20_000, exec?.signal);
+        const payload = {{ source: HOST_NAME, ...(args || {{}}) }};
+        const res = await httpPostJson(baseUrl, "/solidify", payload, 20_000, exec?.signal);
+        return {{ text: JSON.stringify(res || {{ status: "error", error: "sidecar unavailable" }}, null, 2) }};
+      }},
+    }},
+    {{
+      name: "loom_health",
+      description: "Check LOOM sidecar readiness, total chunks, active relay sessions, and auto-start if idle.",
+      parameters: {{ type: "object", properties: {{}} }},
+      output: TEXT_OUTPUT,
+      async execute(_args, exec) {{
+        const health = await ensureReady(baseUrl, 20_000, exec?.signal);
+        return {{ text: JSON.stringify(health || {{ ready: false, error: "sidecar unavailable" }}, null, 2) }};
+      }},
+    }},
+    {{
+      name: "loom_flywheel",
+      description: "Inspect or drive LOOM E1-E5 flywheel: status, audit, rebuild_centroids, or trigger.",
+      parameters: {{
+        type: "object",
+        properties: {{
+          action: {{ type: "string", enum: ["status", "audit", "rebuild_centroids", "trigger"], default: "status" }},
+          domain: {{ type: "string" }},
+          include_e5: {{ type: "boolean", default: false }},
+        }},
+      }},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {{
+        await ensureReady(baseUrl, 20_000, exec?.signal);
+        const res = await httpPostJson(baseUrl, "/flywheel", args || {{ action: "status" }}, 60_000, exec?.signal);
+        return {{ text: JSON.stringify(res || {{ status: "error", error: "sidecar unavailable" }}, null, 2) }};
+      }},
+    }},
+    {{
+      name: "loom_relay",
+      description:
+        "Ephemeral in-memory cross-host messaging across Antigravity, Claude Code, Claude Desktop, Hermes, and DeepSeek Harness. Zero disk history. Incoming messages automatically wake and steer this agent.",
+      parameters: {{
+        type: "object",
+        properties: {{
+          action: {{ type: "string", enum: ["peers", "register", "send", "poll", "close"], default: "peers" }},
+          session_id: {{ type: "string" }},
+          host: {{ type: "string" }},
+          workspace: {{ type: "string" }},
+          role: {{ type: "string" }},
+          to: {{ type: "string", description: "Target session_id, host (antigravity, claude-code, hermes, deepseek-harness), workspace:<name>, or all." }},
+          message: {{ type: "string" }},
+          topic: {{ type: "string" }},
+          wait_s: {{ type: "number", default: 0 }},
+        }},
+      }},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {{
+        await ensureReady(baseUrl, 10_000, exec?.signal);
+        const payload = {{ ...(args || {{}}) }};
+        const sid = String(payload.session_id || exec?.agent?.id || `dsh-${{process.pid}}`).trim();
+        payload.session_id = sid;
+        const act = String(payload.action || "peers").toLowerCase();
+        if (act === "send" && !payload.from_session) payload.from_session = sid;
+        if (["register", "send", "poll"].includes(act) && !payload.host) payload.host = HOST_NAME;
+        if (!payload.workspace && exec?.agent) payload.workspace = resolveWorkspace(exec.agent);
+        const waitMs = Math.max(15_000, Math.min(Number(payload.wait_s || 0), 25) * 1000 + 5000);
+        const res = await httpPostJson(baseUrl, "/relay", payload, waitMs, exec?.signal);
+        return {{ text: JSON.stringify(res || {{ status: "error", error: "sidecar unavailable" }}, null, 2) }};
+      }},
+    }},
+  ];
+}}
+
+export function apply(ctx, config = {{}}) {{
+  const baseUrl = resolveBaseUrl(config);
+  const enableAutoRag = config.enableAutoRag !== false;
+  const enableIdleWakeup = config.enableIdleWakeup !== false;
+  const ragBudgetMs = Math.max(200, Number(config.ragBudgetMs ?? 800));
+  const relayWaitSec = Math.max(1, Math.min(Number(config.relayWaitSec ?? 20), 25));
+
+  // 1. Register all 5 native tools directly on ctx.tools (zero stdio subprocesses)
+  const toolDisposers = buildToolDefinitions(baseUrl).map((def) => ctx.tools.register(def));
+
+  // Track active per-agent relay watchers so disposal cancels and closes cleanly
+  const watchers = new Map();
+
+  function stopWatcher(sid) {{
+    const ac = watchers.get(sid);
+    if (!ac) return;
+    watchers.delete(sid);
+    ac.abort();
+    void httpPostJson(baseUrl, "/relay", {{ action: "close", session_id: sid }}, 500);
+  }}
+
+  async function watchAgentRelay(agent, sid, ws, ac) {{
+    await httpPostJson(
+      baseUrl,
+      "/relay",
+      {{ action: "register", session_id: sid, host: HOST_NAME, workspace: ws }},
+      1000,
+      ac.signal,
+    );
+    while (!ac.signal.aborted) {{
+      const res = await httpPostJson(
+        baseUrl,
+        "/relay",
+        {{
+          action: "poll",
+          session_id: sid,
+          host: HOST_NAME,
+          workspace: ws,
+          wait_s: relayWaitSec,
+        }},
+        (relayWaitSec + 5) * 1000,
+        ac.signal,
+      );
+      if (ac.signal.aborted) break;
+      if (!res) {{
+        await sleep(2000, ac.signal);
+        continue;
+      }}
+      if (res.status === "closed") break;
+      const msgs = res.messages || [];
+      if (msgs.length > 0) {{
+        const text = formatRelayMessages(msgs);
+        if (text) {{
+          try {{
+            // Native DSH Agent.steer wakes an idle driver AND steers a running driver at the next step.
+            agent.steer(makePluginMessage(text));
+          }} catch (err) {{
+            ctx.logger?.warn?.(`loom: failed to steer agent ${{sid}}: ${{String(err)}}`);
+          }}
+        }}
+      }}
+    }}
+  }}
+
+  // 2. Session lifecycle: warm sidecar, register peer, start idle-wakeup watcher, clean on dispose
+  ctx.on("agent/session-start", ({{ agent }}) => {{
+    const sid = String(agent?.id || "").trim();
+    if (!sid) return;
+    const ws = resolveWorkspace(agent);
+    void httpGetJson(baseUrl, "/health", 400).then((h) => {{
+      if (!h) spawnSidecar();
+    }});
+    if (enableIdleWakeup && !watchers.has(sid)) {{
+      const ac = new AbortController();
+      watchers.set(sid, ac);
+      void watchAgentRelay(agent, sid, ws, ac);
+      if (typeof agent?.ctx?.effect === "function") {{
+        agent.ctx.effect(() => () => stopWatcher(sid), `loom: relay cleanup ${{sid}}`);
+      }}
+    }}
+  }});
+
+  // 3. Turn-start auto RAG injection via in-process /pre_llm_call (skips plugin-only steer turns)
+  if (enableAutoRag) {{
+    ctx.on("agent/pre-step", async ({{ agent, messages, signal }}, next) => {{
+      if (!Array.isArray(messages) || messages.length === 0) return next();
+      const userText = extractBlocksText(messages);
+      if (!userText) return next();
+
+      const sid = String(agent?.id || "").trim();
+      const ws = resolveWorkspace(agent);
+      const res = await httpPostJson(
+        baseUrl,
+        "/pre_llm_call",
+        {{
+          user_message: userText,
+          session_id: enableIdleWakeup ? "" : sid,
+          host: HOST_NAME,
+          workspace: ws,
+        }},
+        ragBudgetMs,
+        signal,
+      );
+      const downstream = await next();
+      const ragCtx = res?.context;
+      if (!ragCtx || downstream?.kind !== "enter") return downstream;
+      return {{
+        ...downstream,
+        messages: [...downstream.messages, makePluginMessage(ragCtx)],
+      }};
+    }});
+  }}
+
+  // 4. Clean disposal on plugin reload / shutdown
+  ctx.effect(() => () => {{
+    for (const sid of Array.from(watchers.keys())) stopWatcher(sid);
+    for (const dispose of toolDisposers) {{
+      try {{
+        if (typeof dispose === "function") dispose();
+      }} catch {{
+        // ignore tool disposal errors
+      }}
+    }}
+  }}, "loom: dispose native Cordis plugin");
+}}
+'''
+
     def render_bundle(
         self, spec: PluginSpec, runtime: RuntimeEnv, *, portable: bool = False
     ) -> dict[str, str]:
         import yaml
 
-        plugin_root = "<HOME>/.dsh/plugins/loom" if portable else (
-            (self.detect_dsh_home(runtime) or (runtime.home / ".dsh")) / "plugins" / spec.name
-        ).as_posix()
-        patch_rows = self._build_patch_rows(spec, runtime, plugin_root, portable=portable)
+        patch_rows = self._build_patch_rows(spec)
         patch_yaml = (
             "# Merge into ~/.dsh/profiles/<profile>/cordis.patch.yml\n"
             + yaml.safe_dump(
@@ -211,12 +647,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             )
         )
         return {
-            "hooks/hooks.json": json.dumps(
-                self._build_hooks_manifest(runtime, portable=portable),
-                indent=2,
-                ensure_ascii=False,
-            ) + "\n",
-            "hooks/loom_hook.py": self.render_hook_dispatcher_py(spec, hook_mode="dsh-hook"),
+            "index.mjs": self._render_cordis_plugin_mjs(spec),
             f"skills/{spec.skill_name}/SKILL.md": spec.render_skill_markdown(),
             "cordis.patch.example.yml": patch_yaml,
             "README.md": self._render_readme(spec),
@@ -238,11 +669,10 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         skill_dir = dsh_home / "skills" / spec.skill_name
         bundle = self.render_bundle(spec, runtime, portable=False)
 
-        plugin_files = {
-            "hooks/hooks.json": bundle["hooks/hooks.json"],
-            "hooks/loom_hook.py": bundle["hooks/loom_hook.py"],
-        }
-        written = self.write_bundle(plugin_dir, plugin_files, dry_run=dry_run)
+        written = self.write_bundle(plugin_dir, {"index.mjs": bundle["index.mjs"]}, dry_run=dry_run)
+        legacy_hooks_dir = plugin_dir / "hooks"
+        if not dry_run and legacy_hooks_dir.is_dir():
+            shutil.rmtree(legacy_hooks_dir, ignore_errors=True)
 
         skill_path = skill_dir / "SKILL.md"
         written.append(str(skill_path))
@@ -251,16 +681,16 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             skill_path.write_text(bundle[f"skills/{spec.skill_name}/SKILL.md"], encoding="utf-8")
 
         patch_files = self._profile_patch_files(dsh_home)
-        patch_rows = self._build_patch_rows(spec, runtime, plugin_dir.as_posix(), portable=False)
+        patch_rows = self._build_patch_rows(spec)
         notes: list[str] = []
         for pf in patch_files:
             written.append(str(pf))
             if not dry_run:
                 self._merge_cordis_patch(pf, patch_rows, backup=True)
-            notes.append(f"Merged mcp-{spec.mcp_server_name} & hooks-{spec.name} into {pf.parent.name}/cordis.patch.yml.")
+            notes.append(f"Mounted native Cordis plugin id={spec.name} in {pf.parent.name}/cordis.patch.yml.")
 
         if not patch_files:
-            notes.append("No ~/.dsh/profiles/*/cordis.patch.yml found; hooks and skill staged only.")
+            notes.append("No ~/.dsh/profiles/*/cordis.patch.yml found; native plugin & skill staged only.")
         notes.append("Verify composed profile config with: dsh --profile web --dump-config")
 
         return InstallReport(
@@ -283,35 +713,27 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
                 errors=["DeepSeek Harness home (~/.dsh) not found."],
             )
 
-        plugin_dir = dsh_home / "plugins" / spec.name
+        plugin_mjs = dsh_home / "plugins" / spec.name / "index.mjs"
         skill_path = dsh_home / "skills" / spec.skill_name / "SKILL.md"
         checks: list[str] = []
         errors: list[str] = []
 
-        hooks_json = plugin_dir / "hooks" / "hooks.json"
-        if hooks_json.is_file():
-            try:
-                data = self.validate_json_file(hooks_json)
-                hooks_map = data.get("hooks") or {}
-                missing = [ev for ev in self.hook_events() if ev not in hooks_map]
-                if missing:
-                    errors.append(f"hooks.json missing events: {', '.join(missing)}")
+        if plugin_mjs.is_file():
+            src = plugin_mjs.read_text(encoding="utf-8")
+            if 'export const name = "loom"' in src and "export function apply(" in src:
+                node_exe = shutil.which("node")
+                if node_exe:
+                    chk = subprocess.run([node_exe, "--check", str(plugin_mjs)], capture_output=True, text=True)
+                    if chk.returncode == 0:
+                        checks.append("OK plugins/loom/index.mjs (node --check + Cordis exports)")
+                    else:
+                        errors.append(f"node --check failed on index.mjs: {chk.stderr.strip()}")
                 else:
-                    checks.append("OK plugins/loom/hooks/hooks.json")
-            except Exception as exc:
-                errors.append(f"Invalid hooks.json: {exc}")
+                    checks.append("OK plugins/loom/index.mjs (Cordis exports)")
+            else:
+                errors.append("plugins/loom/index.mjs missing Cordis name/apply exports")
         else:
-            errors.append("Missing plugins/loom/hooks/hooks.json")
-
-        hook_py = plugin_dir / "hooks" / "loom_hook.py"
-        if hook_py.is_file():
-            try:
-                py_compile.compile(str(hook_py), doraise=True)
-                checks.append("OK plugins/loom/hooks/loom_hook.py (py_compile)")
-            except Exception as exc:
-                errors.append(f"Invalid Python in loom_hook.py: {exc}")
-        else:
-            errors.append("Missing plugins/loom/hooks/loom_hook.py")
+            errors.append("Missing plugins/loom/index.mjs")
 
         if skill_path.is_file():
             checks.append(f"OK skills/{spec.skill_name}/SKILL.md")
@@ -322,25 +744,25 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         for pf in patch_files:
             try:
                 parsed = yaml.safe_load(pf.read_text(encoding="utf-8")) or []
-                ids = {
-                    item.get("id")
+                entries = [
+                    item
                     for entry in parsed
                     if isinstance(entry, dict) and isinstance(entry.get("insert"), list)
                     for item in entry["insert"]
                     if isinstance(item, dict)
-                }
-                need = {f"mcp-{spec.mcp_server_name}", f"hooks-{spec.name}"}
-                if need.issubset(ids):
-                    checks.append(f"OK {pf.parent.name}/cordis.patch.yml ({', '.join(sorted(need))})")
+                ]
+                by_id = {e.get("id"): e for e in entries}
+                if spec.name in by_id and str(by_id[spec.name].get("name", "")).endswith("plugins/loom/index.mjs"):
+                    checks.append(f"OK {pf.parent.name}/cordis.patch.yml (native plugin id={spec.name})")
                 else:
-                    errors.append(f"{pf} missing rows: {', '.join(sorted(need - ids))}")
+                    errors.append(f"{pf} missing native Cordis plugin row id={spec.name}")
             except Exception as exc:
                 errors.append(f"Invalid YAML in {pf}: {exc}")
 
         return VerifyReport(
             platform=self.platform_id,
             ok=not errors,
-            target=str(patch_files[0] if patch_files else plugin_dir),
+            target=str(patch_files[0] if patch_files else plugin_mjs),
             checks=checks,
             errors=errors,
         )
@@ -348,13 +770,15 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
     @staticmethod
     def _render_readme(spec: PluginSpec) -> str:
         return (
-            f"# {spec.display_name} — DeepSeek Harness (`dsh`) Integration\n\n"
+            f"# {spec.display_name} — Native DeepSeek Harness (`dsh`) Cordis Plugin\n\n"
             "Generated from `loom.plugins.DeepSeekHarnessPluginAdapter`.\n"
-            f"Connects DeepSeek Harness to the shared single-instance LOOM sidecar (`127.0.0.1:{spec.sidecar_port}`) "
-            "using first-party Cordis bridges:\n\n"
-            "- `@deepseek-ai/dsh-mcp-client` (`mcp__loom__loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, `loom_relay`)\n"
-            "- `@deepseek-ai/dsh-hooks-claude-code` (`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`)\n"
-            "- `@deepseek-ai/dsh-skill-filesystem` (`~/.dsh/skills/loom-rag/SKILL.md`)\n\n"
+            "Runs directly inside the DeepSeek Harness Node.js Cordis runtime with zero external npm dependencies "
+            f"and zero Python hook/MCP subprocess overhead, talking straight to `127.0.0.1:{spec.sidecar_port}`:\n\n"
+            "- **Native Tools** (`ctx.tools.register`): `loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, `loom_relay`\n"
+            "- **Turn-Start RAG** (`agent/pre-step`): in-process `/pre_llm_call` injection (<800ms budget)\n"
+            "- **True Idle Wakeup** (`agent/session-start` + `agent.steer`): long-poll `/relay` wakes idle agents and steers running agents in <1ms\n"
+            "- **Clean Teardown** (`agent.ctx.effect` + `ctx.effect`): closes ephemeral relay sessions immediately on dispose\n"
+            "- **Live Skill**: `~/.dsh/skills/loom-rag/SKILL.md` (auto-watched by `@deepseek-ai/dsh-skill-filesystem`)\n\n"
             "## Quick Install\n\n"
             "```powershell\n"
             "python -m loom.plugins install --platform deepseek-harness\n"

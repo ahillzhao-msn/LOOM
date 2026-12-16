@@ -1,20 +1,10 @@
 # Merge into ~/.dsh/profiles/<profile>/cordis.patch.yml
 - insert:
-  - id: mcp-loom
-    name: '@deepseek-ai/dsh-mcp-client'
+  - id: loom
+    name: ../../plugins/loom/index.mjs
     config:
-      serverName: loom
-      transport: stdio
-      command: <PATH_TO_PYTHON3>
-      args:
-      - <HOME>/.loom/sidecar/mcp_server.py
-      env:
-        PYTHONIOENCODING: utf-8
-        PYTHONUTF8: '1'
-        LOOM_HOST: deepseek-harness
-  - id: hooks-loom
-    name: '@deepseek-ai/dsh-hooks-claude-code'
-    config:
-      configPath: <HOME>/.dsh/plugins/loom/hooks/hooks.json
-      pluginRoot: <HOME>/.dsh/plugins/loom
-      defaultTimeoutMs: 5000
+      sidecarPort: 7790
+      enableAutoRag: true
+      enableIdleWakeup: true
+      ragBudgetMs: 800
+      relayWaitSec: 20

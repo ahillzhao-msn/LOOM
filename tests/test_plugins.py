@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from loom.plugins import (
+    CAP_IDLE_WAKEUP,
+    CAP_NATIVE_PLUGIN,
     AntigravityPluginAdapter,
     ClaudeCodePluginAdapter,
     ClaudeDesktopPluginAdapter,
@@ -49,10 +55,17 @@ def test_registry_and_shared_inheritance():
             assert len(adapter.hook_events()) >= 3
             if adapter.platform_id in ("hermes", "claude-code"):
                 assert adapter.supports_compaction_hooks is True
+            if adapter.platform_id == "deepseek-harness":
+                assert adapter.supports_idle_wakeup is True
+                assert CAP_IDLE_WAKEUP in adapter.capabilities
+                assert CAP_NATIVE_PLUGIN in adapter.capabilities
+            else:
+                assert adapter.supports_idle_wakeup is False
         else:
             assert adapter.supports_hooks is False
             assert adapter.supports_auto_relay is False
             assert adapter.supports_midturn_relay is False
+            assert adapter.supports_idle_wakeup is False
             assert adapter.hook_events() == ()
     with pytest.raises(ValueError):
         get_adapter("unknown-host")
@@ -114,8 +127,20 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     hermes_cfg.write_text("# keep comment\nplugins:\n  enabled:\n    - loom-hooks\n", encoding="utf-8")
     dsh_profile = tmp_path / ".dsh" / "profiles" / "web"
     dsh_profile.mkdir(parents=True)
+    dsh_legacy_hooks = tmp_path / ".dsh" / "plugins" / "loom" / "hooks"
+    dsh_legacy_hooks.mkdir(parents=True)
+    (dsh_legacy_hooks / "hooks.json").write_text("{}", encoding="utf-8")
     dsh_patch = dsh_profile / "cordis.patch.yml"
-    dsh_patch.write_text("- insert:\n    - id: custom-keep\n      name: '@example/keep'\n", encoding="utf-8")
+    dsh_patch.write_text(
+        "- insert:\n"
+        "    - id: custom-keep\n"
+        "      name: '@example/keep'\n"
+        "    - id: mcp-loom\n"
+        "      name: '@deepseek-ai/dsh-mcp-client'\n"
+        "    - id: hooks-loom\n"
+        "      name: '@deepseek-ai/dsh-hooks-claude-code'\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     monkeypatch.delenv("DSH_HOME", raising=False)
 
@@ -141,11 +166,16 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "# keep comment" in cfg_text
     assert "mcp_servers:" in cfg_text
     assert "loom:" in cfg_text
-    # Verify DeepSeek Harness Cordis patch preserved sibling rows, created backup, and is idempotent
+    # Verify DeepSeek Harness Cordis patch preserved sibling rows, migrated legacy bridge rows,
+    # removed stale hooks/ dir, created backup, and is idempotent
     assert dsh_patch.with_suffix(".yml.bak-pre-loom").exists()
     dsh_patch_text = dsh_patch.read_text(encoding="utf-8")
     assert "custom-keep" in dsh_patch_text
-    assert "mcp-loom" in dsh_patch_text and "hooks-loom" in dsh_patch_text
+    assert "id: loom" in dsh_patch_text
+    assert "../../plugins/loom/index.mjs" in dsh_patch_text
+    assert "mcp-loom" not in dsh_patch_text and "hooks-loom" not in dsh_patch_text
+    assert (tmp_path / ".dsh" / "plugins" / "loom" / "index.mjs").is_file()
+    assert not dsh_legacy_hooks.exists()
     assert DeepSeekHarnessPluginAdapter().install(spec, runtime, dry_run=False).installed is True
     assert DeepSeekHarnessPluginAdapter().verify(spec, runtime).ok is True
 
@@ -178,15 +208,205 @@ def test_export_repo_bundles_are_portable(tmp_path: Path):
     assert (tmp_path / "integrations" / "hermes-plugin" / "plugin.yaml").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "mcp_servers.example.yaml").is_file()
     assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "cordis.patch.example.yml").is_file()
-    assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "hooks" / "hooks.json").is_file()
+    assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "index.mjs").is_file()
+    dsh_example = (tmp_path / "integrations" / "deepseek-harness-plugin" / "cordis.patch.example.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "../../plugins/loom/index.mjs" in dsh_example
+    assert "<PATH_TO_PYTHON3>" not in dsh_example
 
-    # Portable exports must use placeholders, never host-specific absolute paths
+    # Portable exports for stdio-MCP hosts must use placeholders, never host-specific absolute paths
     for rel in (
         "integrations/antigravity-plugin/mcp_config.json.example",
         "integrations/claude-code-plugin/.mcp.json.example",
         "integrations/claude-desktop/claude_desktop_config.example.json",
-        "integrations/deepseek-harness-plugin/cordis.patch.example.yml",
     ):
         text = (tmp_path / rel).read_text(encoding="utf-8")
         assert "<PATH_TO_PYTHON3>" in text
         assert "<HOME>/.loom/sidecar/mcp_server.py" in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node executable not available")
+def test_deepseek_harness_cordis_plugin_runtime_idle_wakeup(tmp_path: Path):
+    """Execute rendered index.mjs under real Node.js against a live HTTP mock sidecar."""
+    bundle = DeepSeekHarnessPluginAdapter().render_bundle(PluginSpec(), RuntimeEnv(home=tmp_path))
+    plugin_path = tmp_path / "index.mjs"
+    plugin_path.write_text(bundle["index.mjs"], encoding="utf-8")
+
+    state: dict[str, object] = {
+        "poll_count": 0,
+        "pre_llm_calls": [],
+        "closed_sessions": [],
+        "registered_sessions": [],
+    }
+    lock = threading.Lock()
+
+    class _MockSidecar(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _send_json(self, obj: dict, code: int = 200):
+            body = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send_json({"ready": True, "entries": 42})
+            else:
+                self._send_json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if self.path == "/query":
+                self._send_json({
+                    "query": payload.get("query", ""),
+                    "ms": 12,
+                    "results": [
+                        {"domain": "SAP_PM", "score": 0.91, "source": "doc.md", "content": "IW31 order guide"}
+                    ],
+                })
+                return
+            if self.path == "/pre_llm_call":
+                with lock:
+                    state["pre_llm_calls"].append(payload)  # type: ignore[union-attr]
+                self._send_json({"context": "RAG_CONTEXT_BLOCK"})
+                return
+            if self.path == "/relay":
+                act = payload.get("action")
+                sid = payload.get("session_id")
+                with lock:
+                    if act == "register":
+                        state["registered_sessions"].append(sid)  # type: ignore[union-attr]
+                        self._send_json({"status": "ok", "session_id": sid})
+                        return
+                    if act == "close":
+                        state["closed_sessions"].append(sid)  # type: ignore[union-attr]
+                        self._send_json({"status": "ok", "closed": True})
+                        return
+                    if act == "poll":
+                        state["poll_count"] = int(state["poll_count"]) + 1  # type: ignore[arg-type]
+                        if state["poll_count"] == 1:
+                            self._send_json({
+                                "status": "ok",
+                                "messages": [{
+                                    "from_host": "antigravity",
+                                    "from_session": "agy-1",
+                                    "from_workspace": "LOOM",
+                                    "topic": "audit",
+                                    "message": "Wake up idle DSH agent!",
+                                    "ts": 1700000000,
+                                }],
+                            })
+                            return
+                        self._send_json({"status": "closed", "messages": []})
+                        return
+            self._send_json({"status": "ok"})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockSidecar)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    harness_js = tmp_path / "harness.mjs"
+    harness_js.write_text(
+        f'''import assert from "node:assert/strict";
+import {{ pathToFileURL }} from "node:url";
+
+const mod = await import(pathToFileURL({json.dumps(str(plugin_path))}).href);
+assert.equal(mod.name, "loom");
+assert.deepEqual(mod.inject, ["tools"]);
+
+const tools = new Map();
+const handlers = new Map();
+const pluginDisposers = [];
+const agentDisposers = [];
+
+const ctx = {{
+  tools: {{
+    register(def) {{
+      tools.set(def.name, def);
+      return () => tools.delete(def.name);
+    }},
+  }},
+  on(event, fn) {{
+    handlers.set(event, fn);
+  }},
+  effect(fn) {{
+    pluginDisposers.push(fn());
+  }},
+  logger: {{ warn() {{}} }},
+}};
+
+mod.apply(ctx, {{ sidecarUrl: "http://127.0.0.1:{port}", relayWaitSec: 1 }});
+assert.deepEqual(
+  Array.from(tools.keys()).sort(),
+  ["loom_flywheel", "loom_health", "loom_query", "loom_relay", "loom_solidify"],
+);
+
+// 1. Native tool execution
+const qRes = await tools.get("loom_query").execute({{ query: "IW31" }}, {{}});
+assert.match(qRes.text, /IW31 order guide/);
+
+// 2. Idle agent wakeup via agent/session-start -> /relay poll -> agent.steer
+const steered = [];
+const agent = {{
+  id: "dsh-session-42",
+  session: {{ header: {{ cwd: "C:/workspace/LOOM" }} }},
+  steer(msg) {{ steered.push(msg); }},
+  ctx: {{ effect(fn) {{ agentDisposers.push(fn()); }} }},
+}};
+handlers.get("agent/session-start")({{ agent }});
+const deadline = Date.now() + 3000;
+while (steered.length === 0 && Date.now() < deadline) {{
+  await new Promise((r) => setTimeout(r, 30));
+}}
+assert.equal(steered.length, 1);
+assert.equal(steered[0].source.kind, "plugin");
+assert.match(steered[0].content[0].text, /Wake up idle DSH agent!/);
+
+// 3. agent/pre-step skips plugin-steered messages, injects RAG on human user messages
+const preStep = handlers.get("agent/pre-step");
+const skipped = await preStep(
+  {{ agent, messages: [steered[0]] }},
+  async () => ({{ kind: "enter", messages: [steered[0]] }}),
+);
+assert.equal(skipped.messages.length, 1);
+
+const userMsg = {{ role: "user", content: [{{ type: "text", text: "Explain IW31" }}], source: {{ kind: "user" }} }};
+const injected = await preStep(
+  {{ agent, messages: [userMsg] }},
+  async () => ({{ kind: "enter", messages: [userMsg] }}),
+);
+assert.equal(injected.messages.length, 2);
+assert.equal(injected.messages[1].content[0].text, "RAG_CONTEXT_BLOCK");
+
+// 4. Clean disposal closes relay session and unregisters tools
+for (const d of agentDisposers) d();
+for (const d of pluginDisposers) d();
+assert.equal(tools.size, 0);
+await new Promise((r) => setTimeout(r, 150));
+''',
+        encoding="utf-8",
+    )
+
+    try:
+        proc = subprocess.run(
+            [shutil.which("node") or "node", str(harness_js)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0, f"Node harness failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert "dsh-session-42" in state["registered_sessions"]  # type: ignore[operator]
+    assert "dsh-session-42" in state["closed_sessions"]  # type: ignore[operator]
+    assert len(state["pre_llm_calls"]) == 1  # type: ignore[arg-type]
+    assert state["pre_llm_calls"][0]["session_id"] == ""  # type: ignore[index]
