@@ -268,8 +268,13 @@ def _format_poll_messages(msgs: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any] | None:
-    """Process one Claude Code hook event across full session & tool lifecycle.
+def handle_claude_code_event(
+    event: str,
+    data: dict[str, Any],
+    *,
+    host: str = "claude-code",
+) -> dict[str, Any] | None:
+    """Process one Claude-Code-dialect hook event (used by Claude Code & DeepSeek Harness).
 
     Supported events: SessionStart, UserPromptSubmit, PostToolUse, Stop,
     PreCompact, SessionEnd.
@@ -285,10 +290,10 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
             return None
         if sid:
             relay(
-                {"action": "register", "session_id": sid, "host": "claude-code", "workspace": ws},
+                {"action": "register", "session_id": sid, "host": host, "workspace": ws},
                 timeout=0.4,
             )
-            ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.3)
+            ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.3)
             if ctx:
                 return {
                     "hookSpecificOutput": {
@@ -306,7 +311,7 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
         res = pre_llm_call(
             prompt,
             session_id=sid,
-            host="claude-code",
+            host=host,
             workspace=ws,
             timeout=_PRE_LLM_TIMEOUT_S,
         )
@@ -319,7 +324,7 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
                 }
             }
         if not prompt and sid:
-            r_ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+            r_ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.25)
             if r_ctx:
                 return {
                     "hookSpecificOutput": {
@@ -331,7 +336,7 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
 
     if ev == "PostToolUse":
         # Fast-path relay peek only (never triggers RAG on tool hot path)
-        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.25)
         if ctx:
             return {
                 "hookSpecificOutput": {
@@ -344,18 +349,17 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
     if ev == "Stop":
         # Block premature transition to idle only when fresh unread peer instructions arrived.
         # poll(mark_read=True) drains messages once, preventing infinite Stop loops.
-        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.25)
         if ctx:
-            return {
-                "decision": "block",
-                "reason": ctx,
-                "systemMessage": ctx,
-            }
+            out: dict[str, Any] = {"decision": "block", "reason": ctx}
+            if host == "claude-code":
+                out["systemMessage"] = ctx
+            return out
         return None
 
     if ev == "PreCompact":
         # Flush unread peer instructions as systemMessage before compaction trims context
-        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.25)
         if ctx:
             return {"systemMessage": ctx}
         return None
@@ -453,7 +457,7 @@ def handle_antigravity_event(event: str, data: dict[str, Any]) -> dict[str, Any]
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    if len(args) >= 2 and args[0] in ("claude-hook", "agy-hook"):
+    if len(args) >= 2 and args[0] in ("claude-hook", "dsh-hook", "agy-hook"):
         mode, event = args[0], args[1]
         raw = ""
         try:
@@ -467,7 +471,9 @@ def main(argv: list[str] | None = None) -> int:
             data = {}
         payload = data if isinstance(data, dict) else {}
         if mode == "claude-hook":
-            out = handle_claude_code_event(event, payload)
+            out = handle_claude_code_event(event, payload, host="claude-code")
+        elif mode == "dsh-hook":
+            out = handle_claude_code_event(event, payload, host="deepseek-harness")
         else:
             out = handle_antigravity_event(event, payload)
         if out is not None:

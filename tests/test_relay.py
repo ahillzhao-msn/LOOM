@@ -271,6 +271,18 @@ def test_antigravity_hook_lifecycle_with_live_relay_hub(monkeypatch):
         assert hc.handle_antigravity_event(
             "Stop", {"conversationId": "conv-99", "terminationReason": "NO_TOOL_CALL"}
         ) == {}
+
+        # 5. DeepSeek Harness (dsh-hook) reuses Claude-Code dialect under host="deepseek-harness" without systemMessage warning
+        assert hc.handle_claude_code_event(
+            "SessionStart", {"session_id": "dsh-7", "cwd": "/tmp/LOOM"}, host="deepseek-harness"
+        ) is None
+        dsh_peers = hub.peers(host="deepseek-harness")["peers"]
+        assert len(dsh_peers) == 1 and dsh_peers[0]["session_id"] == "dsh-7"
+        hub.send(to="deepseek-harness", message="Steer DSH to check lint", from_session="cc-42", host="claude-code")
+        dsh_stop = hc.handle_claude_code_event("Stop", {"session_id": "dsh-7"}, host="deepseek-harness")
+        assert dsh_stop == {"decision": "block", "reason": dsh_stop["reason"]}
+        assert "Steer DSH to check lint" in dsh_stop["reason"]
+        assert "systemMessage" not in dsh_stop
     finally:
         srv.shutdown()
         srv.server_close()

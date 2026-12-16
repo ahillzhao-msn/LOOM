@@ -143,7 +143,7 @@ class PluginSpec:
             'or evaluate flywheel triggers (`trigger`).\n'
             '- `loom_relay(action="peers"|"register"|"send"|"poll"|"close")`: Ephemeral '
             "in-memory live messaging across active sessions and heterogeneous clients "
-            "(Antigravity, Claude Code, Claude Desktop, Hermes) with zero disk retention.\n\n"
+            "(Antigravity, Claude Code, Claude Desktop, DeepSeek Harness, Hermes) with zero disk retention.\n\n"
             "## Active Domains\n\n"
             f"- **Enterprise / SAP**: {ent}\n"
             f"- **Local Projects**: {proj}\n"

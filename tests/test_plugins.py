@@ -11,6 +11,7 @@ from loom.plugins import (
     AntigravityPluginAdapter,
     ClaudeCodePluginAdapter,
     ClaudeDesktopPluginAdapter,
+    DeepSeekHarnessPluginAdapter,
     HermesPluginAdapter,
     HostPluginAdapter,
     McpStdioMixin,
@@ -31,13 +32,13 @@ def test_abstract_base_cannot_be_instantiated():
 
 def test_registry_and_shared_inheritance():
     platforms = list_platforms()
-    assert platforms == ["antigravity", "claude-code", "claude-desktop", "hermes"]
+    assert platforms == ["antigravity", "claude-code", "claude-desktop", "deepseek-harness", "hermes"]
     adapters = get_all_adapters()
     for adapter in adapters:
         assert isinstance(adapter, HostPluginAdapter)
         assert isinstance(adapter, McpStdioMixin)
         assert "mcp" in adapter.capabilities
-        if adapter.platform_id in ("antigravity", "hermes", "claude-code"):
+        if adapter.platform_id in ("antigravity", "hermes", "claude-code", "deepseek-harness"):
             assert isinstance(adapter, SidecarHookMixin)
             assert adapter.supports_hooks is True
             assert adapter.supports_auto_relay is True
@@ -111,7 +112,12 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     (hermes_plugins / "__init__.py").write_text("# legacy\n", encoding="utf-8")
     hermes_cfg = hermes_home / "config.yaml"
     hermes_cfg.write_text("# keep comment\nplugins:\n  enabled:\n    - loom-hooks\n", encoding="utf-8")
+    dsh_profile = tmp_path / ".dsh" / "profiles" / "web"
+    dsh_profile.mkdir(parents=True)
+    dsh_patch = dsh_profile / "cordis.patch.yml"
+    dsh_patch.write_text("- insert:\n    - id: custom-keep\n      name: '@example/keep'\n", encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+    monkeypatch.delenv("DSH_HOME", raising=False)
 
     spec = PluginSpec()
     runtime = RuntimeEnv(home=tmp_path, python_exe="python3")
@@ -135,6 +141,14 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "# keep comment" in cfg_text
     assert "mcp_servers:" in cfg_text
     assert "loom:" in cfg_text
+    # Verify DeepSeek Harness Cordis patch preserved sibling rows, created backup, and is idempotent
+    assert dsh_patch.with_suffix(".yml.bak-pre-loom").exists()
+    dsh_patch_text = dsh_patch.read_text(encoding="utf-8")
+    assert "custom-keep" in dsh_patch_text
+    assert "mcp-loom" in dsh_patch_text and "hooks-loom" in dsh_patch_text
+    assert DeepSeekHarnessPluginAdapter().install(spec, runtime, dry_run=False).installed is True
+    assert DeepSeekHarnessPluginAdapter().verify(spec, runtime).ok is True
+
     # Idempotent re-install must still verify cleanly
     assert HermesPluginAdapter().install(spec, runtime, dry_run=False).installed is True
     assert HermesPluginAdapter().verify(spec, runtime).ok is True
@@ -158,17 +172,20 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
 
 def test_export_repo_bundles_are_portable(tmp_path: Path):
     exported = export_repo_bundles(tmp_path)
-    assert set(exported.keys()) == {"antigravity", "claude-code", "claude-desktop", "hermes"}
+    assert set(exported.keys()) == {"antigravity", "claude-code", "claude-desktop", "deepseek-harness", "hermes"}
     assert (tmp_path / ".claude-plugin" / "marketplace.json").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "__init__.py").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "plugin.yaml").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "mcp_servers.example.yaml").is_file()
+    assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "cordis.patch.example.yml").is_file()
+    assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "hooks" / "hooks.json").is_file()
 
     # Portable exports must use placeholders, never host-specific absolute paths
     for rel in (
         "integrations/antigravity-plugin/mcp_config.json.example",
         "integrations/claude-code-plugin/.mcp.json.example",
         "integrations/claude-desktop/claude_desktop_config.example.json",
+        "integrations/deepseek-harness-plugin/cordis.patch.example.yml",
     ):
         text = (tmp_path / rel).read_text(encoding="utf-8")
         assert "<PATH_TO_PYTHON3>" in text

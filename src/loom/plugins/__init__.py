@@ -40,12 +40,14 @@ from loom.plugins.base import (
 )
 from loom.plugins.claude_code import ClaudeCodePluginAdapter
 from loom.plugins.claude_desktop import ClaudeDesktopPluginAdapter
+from loom.plugins.deepseek_harness import DeepSeekHarnessPluginAdapter
 from loom.plugins.hermes import HermesPluginAdapter
 
 _ADAPTER_CLASSES: dict[str, type[HostPluginAdapter]] = {
     "antigravity": AntigravityPluginAdapter,
     "claude-code": ClaudeCodePluginAdapter,
     "claude-desktop": ClaudeDesktopPluginAdapter,
+    "deepseek-harness": DeepSeekHarnessPluginAdapter,
     "hermes": HermesPluginAdapter,
 }
 
@@ -53,6 +55,7 @@ REPO_EXPORT_DIRS: dict[str, str] = {
     "antigravity": "integrations/antigravity-plugin",
     "claude-code": "integrations/claude-code-plugin",
     "claude-desktop": "integrations/claude-desktop",
+    "deepseek-harness": "integrations/deepseek-harness-plugin",
     "hermes": "integrations/hermes-plugin",
 }
 
@@ -119,6 +122,7 @@ __all__ = [
     "AntigravityPluginAdapter",
     "ClaudeCodePluginAdapter",
     "ClaudeDesktopPluginAdapter",
+    "DeepSeekHarnessPluginAdapter",
     "HermesPluginAdapter",
     "REPO_EXPORT_DIRS",
     "list_platforms",
