@@ -15,6 +15,7 @@ description: >-
 - `loom_solidify(insight, domain="GENERAL", title="", source="agent")`: Persist verified pure-English knowledge into ChromaDB.
 - `loom_health()`: Check sidecar readiness, total chunks, active embedding model, and auto-start the sidecar if idle-exited.
 - `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state (`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), or evaluate flywheel triggers (`trigger`).
+- `loom_relay(action="peers"|"register"|"send"|"poll"|"close")`: Ephemeral in-memory live messaging across active sessions and heterogeneous clients (Antigravity, Claude Code, Claude Desktop, Hermes) with zero disk retention.
 
 ## Active Domains
 

@@ -18,6 +18,9 @@ from typing import Any
 
 SIDECAR_DIR = Path.home() / ".loom" / "sidecar"
 SERVER_INFO = {"name": "loom-rag", "version": "1.0.0"}
+_DEFAULT_HOST = os.environ.get("LOOM_HOST", "").strip() or "mcp"
+_DEFAULT_SESSION_ID = f"{_DEFAULT_HOST}-{os.getpid()}"
+_RELAY_SESSIONS_USED: set[str] = set()
 
 TOOLS = [
     {
@@ -123,6 +126,58 @@ TOOLS = [
                     "type": "boolean",
                     "description": "Whether 'trigger' also checks E5 staleness (default false).",
                     "default": False,
+                },
+            },
+        },
+    },
+    {
+        "name": "loom_relay",
+        "description": (
+            "Ephemeral in-memory cross-session / cross-host live messaging across local AI clients "
+            "(Antigravity, Claude Code, Claude Desktop, Hermes). Zero disk history: disappears when "
+            "sessions close or expire; does NOT write to ChromaDB or the knowledge flywheel."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["peers", "register", "send", "poll", "close"],
+                    "description": "Relay action: list active peers, register session, send message, poll inbox, or close session.",
+                    "default": "peers",
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Optional session identifier (defaults to this MCP process session ID).",
+                },
+                "host": {
+                    "type": "string",
+                    "description": "Caller host label, e.g. antigravity, claude-code, claude-desktop, hermes.",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Optional workspace/repo name for discovery and routing.",
+                },
+                "role": {
+                    "type": "string",
+                    "description": "Optional short role label (e.g. coordinator, reviewer, worker).",
+                },
+                "to": {
+                    "type": "string",
+                    "description": "Target session_id, host name (e.g. hermes, claude-code), 'workspace:<name>', or 'all' (for send).",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Live message text to deliver ephemerally (for send).",
+                },
+                "topic": {
+                    "type": "string",
+                    "description": "Optional short subject tag (for send).",
+                },
+                "wait_s": {
+                    "type": "number",
+                    "description": "Optional long-poll wait in seconds (0..20, default 0) for poll.",
+                    "default": 0,
                 },
             },
         },
@@ -272,6 +327,23 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         if name == "loom_flywheel":
             res = _http_post("/flywheel", arguments, timeout=60.0)
             return json.dumps(res, ensure_ascii=False, indent=2), res.get("status") == "error"
+        if name == "loom_relay":
+            payload = dict(arguments)
+            act = str(payload.get("action") or "peers").strip().lower()
+            sid = str(payload.get("session_id") or "").strip() or _DEFAULT_SESSION_ID
+            payload["session_id"] = sid
+            if act == "send" and not payload.get("from_session"):
+                payload["from_session"] = sid
+            if act in ("register", "send", "poll") and not payload.get("host"):
+                payload["host"] = _DEFAULT_HOST
+            if act in ("register", "send", "poll"):
+                _RELAY_SESSIONS_USED.add(sid)
+            elif act == "close":
+                _RELAY_SESSIONS_USED.discard(sid)
+            wait_s = float(payload.get("wait_s") or 0.0)
+            timeout = max(15.0, min(wait_s, 25.0) + 5.0)
+            res = _http_post("/relay", payload, timeout=timeout)
+            return json.dumps(res, ensure_ascii=False, indent=2), res.get("status") == "error"
         return f"Unknown tool: {name}", True
     except urllib.error.HTTPError as e:
         return f"LOOM HTTP error {e.code}: {e.reason}", True
@@ -340,16 +412,24 @@ def main() -> None:
         sys.stdin.reconfigure(encoding="utf-8")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(req, dict):
-            _handle_request(req)
+    try:
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(req, dict):
+                _handle_request(req)
+    finally:
+        for sid in list(_RELAY_SESSIONS_USED):
+            try:
+                _http_post("/relay", {"action": "close", "session_id": sid}, timeout=0.4)
+            except Exception:
+                pass
+        _RELAY_SESSIONS_USED.clear()
 
 
 if __name__ == "__main__":

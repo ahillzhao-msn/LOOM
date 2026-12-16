@@ -38,7 +38,8 @@ class _FakeSidecarHandler(BaseHTTPRequestHandler):
                 "requests": 3,
                 "entries": 42,
                 "model": "multilingual-e5-small",
-                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify"],
+                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify", "/flywheel", "/relay"],
+                "relay_sessions": 0,
                 "error": None,
             })
         else:
@@ -78,6 +79,15 @@ class _FakeSidecarHandler(BaseHTTPRequestHandler):
                 "centroids_count": 2,
                 "ms": 25,
             })
+        elif self.path == "/relay":
+            self._reply(200, {
+                "status": "ok",
+                "action": payload.get("action", "peers"),
+                "session_id": payload.get("session_id", ""),
+                "count": 1,
+                "peers": [{"session_id": "hermes-1", "host": "hermes"}],
+                "ms": 1,
+            })
         else:
             self._reply(404, {"error": "not found"})
 
@@ -115,7 +125,7 @@ def test_mcp_protocol_and_tools(fake_sidecar, monkeypatch):
 
     mod._handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tools = {t["name"]: t for t in sent[-1]["result"]["tools"]}
-    assert list(tools.keys()) == ["loom_query", "loom_solidify", "loom_health", "loom_flywheel"]
+    assert list(tools.keys()) == ["loom_query", "loom_solidify", "loom_health", "loom_flywheel", "loom_relay"]
     q_props = tools["loom_query"]["inputSchema"]["properties"]
     assert q_props["top_k"]["default"] == 5
     assert q_props["min_score"]["default"] == 0.76
@@ -155,6 +165,15 @@ def test_mcp_protocol_and_tools(fake_sidecar, monkeypatch):
     })
     assert sent[-1]["result"]["isError"] is False
     assert '"entries_added": 1' in sent[-1]["result"]["content"][0]["text"]
+
+    mod._handle_request({
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {"name": "loom_relay", "arguments": {"action": "peers"}},
+    })
+    assert sent[-1]["result"]["isError"] is False
+    assert '"hermes-1"' in sent[-1]["result"]["content"][0]["text"]
 
     mod._handle_request({"jsonrpc": "2.0", "id": 6, "method": "nonexistent/method"})
     assert sent[-1]["error"]["code"] == -32601

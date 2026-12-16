@@ -140,6 +140,22 @@ def _ensure_sidecar_bg() -> None:
     threading.Thread(target=run, daemon=True, name="loom-sidecar-ensure").start()
 
 
+def _sidecar_relay(payload: dict[str, Any], timeout: float = 0.4) -> dict[str, Any] | None:
+    """Best-effort ephemeral relay request against local sidecar. Never raises."""
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            _sidecar_url("/relay"),
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
 def _sidecar_solidify(insight: str, domain: str = "toolkit", source: str = "loom_hooks_tool") -> bool:
     """Persist a verified insight via the single-instance sidecar HTTP /solidify endpoint."""
     try:
@@ -262,9 +278,20 @@ def _is_draft_content(content: str) -> bool:
 
 
 def on_session_start(**kw: Any) -> None:
-    """Warm the sidecar asynchronously when a real session begins."""
-    logger.debug("loom-hooks: session_start sid=%s", kw.get("session_id", "?"))
+    """Warm the sidecar asynchronously and register ephemeral relay session."""
+    sid = str(kw.get("session_id", "") or "")
+    ws = str(kw.get("workspace", "") or kw.get("platform", "") or "")
+    logger.debug("loom-hooks: session_start sid=%s", sid or "?")
     _ensure_sidecar_bg()
+    if sid:
+        threading.Thread(
+            target=lambda: _sidecar_relay(
+                {"action": "register", "session_id": sid, "host": "hermes", "workspace": ws},
+                timeout=0.5,
+            ),
+            daemon=True,
+            name="loom-relay-reg",
+        ).start()
 
 
 def pre_llm_call(**kw: Any) -> dict[str, str] | None:
@@ -283,6 +310,8 @@ def pre_llm_call(**kw: Any) -> dict[str, str] | None:
         {
             "user_message": msg,
             "session_id": kw.get("session_id", ""),
+            "host": "hermes",
+            "workspace": str(kw.get("workspace", "") or kw.get("platform", "") or ""),
             "user_turns": _user_turns(kw.get("conversation_history", [])),
         },
         ensure_ascii=False,
@@ -409,7 +438,10 @@ def post_api_request(**kw: Any) -> None:
 
 
 def on_session_end(**kw: Any) -> None:
-    logger.debug("loom-hooks: session_end sid=%s", kw.get("session_id", "?"))
+    sid = str(kw.get("session_id", "") or "")
+    logger.debug("loom-hooks: session_end sid=%s", sid or "?")
+    if sid:
+        _sidecar_relay({"action": "close", "session_id": sid}, timeout=0.35)
 
 
 def register(ctx) -> None:

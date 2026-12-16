@@ -88,7 +88,10 @@ class PluginSpec:
             "- **Respect ChromaDB single-process exclusivity**: Never open `~/.loom/data/chroma` "
             f"directly in a second process while the LOOM sidecar (`127.0.0.1:{self.sidecar_port}`) "
             "is active; always access it through the `loom` MCP tools "
-            "(`loom_query`, `loom_solidify`, `loom_health`) or sidecar HTTP endpoints.\n"
+            "(`loom_query`, `loom_solidify`, `loom_health`, `loom_relay`) or sidecar HTTP endpoints.\n"
+            "- **Ephemeral vs. persistent knowledge**: Use `loom_relay` strictly for live, "
+            "session-scoped peer communication across clients (in-memory only, vanishes on close); "
+            "use `loom_solidify` only for verified facts worth persisting to the flywheel RAG.\n"
         )
 
     def render_skill_markdown(self) -> str:
@@ -115,7 +118,10 @@ class PluginSpec:
             "and auto-start the sidecar if idle-exited.\n"
             '- `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state '
             '(`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), '
-            'or evaluate flywheel triggers (`trigger`).\n\n'
+            'or evaluate flywheel triggers (`trigger`).\n'
+            '- `loom_relay(action="peers"|"register"|"send"|"poll"|"close")`: Ephemeral '
+            "in-memory live messaging across active sessions and heterogeneous clients "
+            "(Antigravity, Claude Code, Claude Desktop, Hermes) with zero disk retention.\n\n"
             "## Active Domains\n\n"
             f"- **Enterprise / SAP**: {ent}\n"
             f"- **Local Projects**: {proj}\n"
@@ -324,14 +330,14 @@ class HostPluginAdapter(ABC):
 
     @staticmethod
     def sync_sidecar_scripts(runtime: RuntimeEnv) -> list[str]:
-        """Ensure ~/.loom/sidecar/{server.py,mcp_server.py} are present from repo if missing."""
+        """Ensure ~/.loom/sidecar/{server.py,mcp_server.py,relay.py} are up to date."""
         repo_root = runtime.repo_root or Path(__file__).resolve().parents[3]
         src_dir = repo_root / "integrations" / "sidecar"
         copied: list[str] = []
         if not src_dir.is_dir():
             return copied
         runtime.sidecar_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("server.py", "mcp_server.py"):
+        for name in ("server.py", "mcp_server.py", "relay.py"):
             src = src_dir / name
             dst = runtime.sidecar_dir / name
             if src.is_file() and (not dst.exists() or src.read_text(encoding="utf-8") != dst.read_text(encoding="utf-8")):

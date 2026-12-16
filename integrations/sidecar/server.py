@@ -21,6 +21,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from relay import RelayHub  # noqa: E402
+
+RELAY = RelayHub()
+
 HOME = Path.home() / ".loom" / "sidecar"
 HOME.mkdir(parents=True, exist_ok=True)
 CFG = {"port": 7790, "idle_exit_s": 7200, "knowledge_min_score": 0.60,
@@ -184,15 +192,36 @@ def compressed_history(user_turns: list[str], rx: dict) -> str:
     return f"〈歷史摘要 | {rx.get('mode', '?')} | {rx.get('key_insight', '')}〉\n" + "\n".join(lines)
 
 
+def _format_relay_messages(sid: str, host: str, workspace: str) -> str:
+    """Drain any unread ephemeral peer messages for this active session without blocking RAG."""
+    if not sid:
+        return ""
+    res = RELAY.poll(sid, host=host, workspace=workspace, wait_s=0.0)
+    msgs = res.get("messages") or []
+    if not msgs:
+        return ""
+    lines = ["▎Ephemeral Peer Relay (in-memory only, session-scoped):"]
+    for m in msgs:
+        ts_str = time.strftime("%H:%M:%S", time.localtime(float(m.get("ts", time.time()))))
+        sender = f"{m.get('from_host', 'peer')}:{m.get('from_session', '?')}"
+        ws = f" ({m['from_workspace']})" if m.get("from_workspace") else ""
+        topic = f" [{m['topic']}]" if m.get("topic") else ""
+        lines.append(f"- [{ts_str}] from {sender}{ws}{topic}: {m.get('message', '')}")
+    return "\n".join(lines)
+
+
 def pre_llm_call(p: dict) -> dict:
     msg = (p.get("user_message") or "").strip()
     sid = p.get("session_id") or ""
+    host = (p.get("host") or "").strip()
+    workspace = (p.get("workspace") or "").strip()
     if not msg:
         return {"context": None, "skipped": "empty"}
+    relay_ctx = _format_relay_messages(sid, host, workspace)
     if not STATE["ready"]:
-        return {"context": None, "skipped": "warming"}
+        return {"context": relay_ctx or None, "skipped": "warming" if not relay_ctx else None}
     if not LOCK.acquire(timeout=float(CFG["lock_wait_s"])):
-        return {"context": None, "skipped": "busy"}
+        return {"context": relay_ctx or None, "skipped": "busy" if not relay_ctx else None}
     ms = {}
     try:
         t = time.perf_counter()
@@ -223,8 +252,47 @@ def pre_llm_call(p: dict) -> dict:
         ms["attend"] = round((time.perf_counter() - t) * 1000)
     finally:
         LOCK.release()
-    ctx = "\n\n".join(x for x in (inject if len(inject) > 10 else "", hist) if x) or None
+    ctx = "\n\n".join(x for x in (relay_ctx, inject if len(inject) > 10 else "", hist) if x) or None
     return {"context": ctx, "skipped": None, "ms": ms}
+
+
+def handle_relay(p: dict) -> dict:
+    """Ephemeral in-memory cross-session / cross-host conversation relay."""
+    t = time.perf_counter()
+    action = str(p.get("action") or "peers").strip().lower()
+    sid = str(p.get("session_id") or "").strip()
+    host = str(p.get("host") or "")
+    workspace = str(p.get("workspace") or "")
+    role = str(p.get("role") or "")
+    if action == "register":
+        out = RELAY.register(sid, host=host or "unknown", workspace=workspace, role=role, ttl_s=p.get("ttl_s"))
+    elif action == "peers":
+        out = RELAY.peers(host=host, workspace=workspace)
+    elif action == "send":
+        out = RELAY.send(
+            to=str(p.get("to") or ""),
+            message=str(p.get("message") or ""),
+            from_session=str(p.get("from_session") or sid),
+            host=host,
+            workspace=workspace,
+            topic=str(p.get("topic") or ""),
+        )
+    elif action == "poll":
+        out = RELAY.poll(
+            sid,
+            host=host,
+            workspace=workspace,
+            role=role,
+            wait_s=float(p.get("wait_s") or 0.0),
+            limit=int(p.get("limit") or 20),
+            mark_read=bool(p.get("mark_read", True)),
+        )
+    elif action == "close":
+        out = RELAY.close(sid)
+    else:
+        out = {"status": "error", "error": f"Unknown relay action: {action}"}
+    out["ms"] = round((time.perf_counter() - t) * 1000)
+    return out
 
 
 def handle_query(p: dict) -> dict:
@@ -467,8 +535,9 @@ class H(BaseHTTPRequestHandler):
                 "warm_s": STATE["warm_s"],
                 "requests": STATE["requests"],
                 "entries": STATE["entries"],
+                "relay_sessions": RELAY.active_count(),
                 "model": STATE["model"],
-                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify", "/flywheel"],
+                "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify", "/flywheel", "/relay"],
                 "error": STATE["error"],
             })
         else:
@@ -476,7 +545,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         STATE["last"] = time.monotonic()
-        if self.path not in ("/pre_llm_call", "/query", "/solidify", "/flywheel"):
+        if self.path not in ("/pre_llm_call", "/query", "/solidify", "/flywheel", "/relay"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -484,6 +553,16 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, {"error": "bad request"})
         t = time.perf_counter()
+        if self.path == "/relay":
+            try:
+                out = handle_relay(payload)
+            except Exception as e:  # noqa: BLE001
+                out = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+                log(f"relay error: {e}")
+            STATE["requests"] += 1
+            total = round((time.perf_counter() - t) * 1000)
+            log(f"relay {total}ms action={payload.get('action', 'peers')} status={out.get('status')}")
+            return self._send(200, out)
         if self.path == "/query":
             try:
                 out = handle_query(payload)
