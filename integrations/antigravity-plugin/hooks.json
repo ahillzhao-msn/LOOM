@@ -1,0 +1,25 @@
+{
+  "loom-relay": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"python3\" hooks/loom_hook.py SessionStart",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"python3\" hooks/loom_hook.py PreInvocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"python3\" hooks/loom_hook.py Stop",
+        "timeout": 5
+      }
+    ]
+  }
+}

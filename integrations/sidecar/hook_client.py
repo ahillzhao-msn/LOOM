@@ -21,7 +21,8 @@ _SIDECAR_DIR = Path.home() / ".loom" / "sidecar"
 _DEFAULT_PORT = 7790
 _PRE_LLM_TIMEOUT_S = 0.8
 _SOLIDIFY_TIMEOUT_S = 1.5
-_RELAY_TIMEOUT_S = 0.4
+_RELAY_TIMEOUT_S = 0.35
+_FAST_PING_S = 0.05
 _SPAWN_COOLDOWN_S = 60.0
 
 _spawn_lock = threading.Lock()
@@ -133,8 +134,8 @@ def ensure_sidecar_bg() -> None:
     threading.Thread(target=_run, daemon=True, name="loom-sidecar-ensure").start()
 
 
-def _post_json(path: str, payload: dict[str, Any], timeout: float) -> dict[str, Any] | None:
-    if not sidecar_listening():
+def _post_json(path: str, payload: dict[str, Any], timeout: float, *, ping_timeout: float = 0.15) -> dict[str, Any] | None:
+    if not sidecar_listening(timeout=ping_timeout):
         return None
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -150,9 +151,40 @@ def _post_json(path: str, payload: dict[str, Any], timeout: float) -> dict[str, 
         return None
 
 
-def relay(payload: dict[str, Any], timeout: float = _RELAY_TIMEOUT_S) -> dict[str, Any] | None:
+def relay(
+    payload: dict[str, Any],
+    timeout: float = _RELAY_TIMEOUT_S,
+    *,
+    ping_timeout: float = _FAST_PING_S,
+) -> dict[str, Any] | None:
     """Best-effort ephemeral relay call; never raises and leaves zero disk history."""
-    return _post_json("/relay", payload, timeout)
+    return _post_json("/relay", payload, timeout, ping_timeout=ping_timeout)
+
+
+def poll_relay_context(
+    session_id: str,
+    *,
+    host: str = "",
+    workspace: str = "",
+    timeout: float = _RELAY_TIMEOUT_S,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Drain unread peer messages once and format for prompt/tool injection."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return "", []
+    res = relay(
+        {
+            "action": "poll",
+            "session_id": sid,
+            "host": host,
+            "workspace": workspace,
+            "wait_s": 0.0,
+        },
+        timeout=timeout,
+        ping_timeout=_FAST_PING_S,
+    )
+    msgs = (res or {}).get("messages") or []
+    return _format_poll_messages(msgs), msgs
 
 
 def register_relay_bg(
@@ -237,7 +269,11 @@ def _format_poll_messages(msgs: list[dict[str, Any]]) -> str:
 
 
 def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any] | None:
-    """Process one Claude Code hook event (SessionStart, UserPromptSubmit, SessionEnd)."""
+    """Process one Claude Code hook event across full session & tool lifecycle.
+
+    Supported events: SessionStart, UserPromptSubmit, PostToolUse, Stop,
+    PreCompact, SessionEnd.
+    """
     sid = str(data.get("session_id") or "").strip()
     cwd = str(data.get("cwd") or "").strip()
     ws = os.path.basename(os.path.normpath(cwd)) if cwd else ""
@@ -252,8 +288,7 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
                 {"action": "register", "session_id": sid, "host": "claude-code", "workspace": ws},
                 timeout=0.4,
             )
-            polled = relay({"action": "poll", "session_id": sid, "wait_s": 0.0}, timeout=0.4)
-            ctx = _format_poll_messages((polled or {}).get("messages") or [])
+            ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.3)
             if ctx:
                 return {
                     "hookSpecificOutput": {
@@ -283,10 +318,8 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
                     "additionalContext": ctx,
                 }
             }
-        # Even if prompt was empty/skipped, still flush any queued peer messages for sid
         if not prompt and sid:
-            polled = relay({"action": "poll", "session_id": sid, "host": "claude-code", "workspace": ws}, timeout=0.3)
-            r_ctx = _format_poll_messages((polled or {}).get("messages") or [])
+            r_ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
             if r_ctx:
                 return {
                     "hookSpecificOutput": {
@@ -294,6 +327,37 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
                         "additionalContext": r_ctx,
                     }
                 }
+        return None
+
+    if ev == "PostToolUse":
+        # Fast-path relay peek only (never triggers RAG on tool hot path)
+        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        if ctx:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": ctx,
+                }
+            }
+        return None
+
+    if ev == "Stop":
+        # Block premature transition to idle only when fresh unread peer instructions arrived.
+        # poll(mark_read=True) drains messages once, preventing infinite Stop loops.
+        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        if ctx:
+            return {
+                "decision": "block",
+                "reason": ctx,
+                "systemMessage": ctx,
+            }
+        return None
+
+    if ev == "PreCompact":
+        # Flush unread peer instructions as systemMessage before compaction trims context
+        ctx, _ = poll_relay_context(sid, host="claude-code", workspace=ws, timeout=0.25)
+        if ctx:
+            return {"systemMessage": ctx}
         return None
 
     if ev == "SessionEnd":
@@ -304,10 +368,93 @@ def handle_claude_code_event(event: str, data: dict[str, Any]) -> dict[str, Any]
     return None
 
 
+def _agy_workspace(data: dict[str, Any]) -> str:
+    paths = data.get("workspacePaths")
+    if isinstance(paths, list) and paths and isinstance(paths[0], str) and paths[0].strip():
+        return os.path.basename(os.path.normpath(paths[0].strip()))
+    cwd = str(data.get("cwd") or "").strip()
+    return os.path.basename(os.path.normpath(cwd)) if cwd else ""
+
+
+def handle_antigravity_event(event: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Process one Antigravity hook event using strict camelCase protojson contracts.
+
+    Supported events: SessionStart, PreInvocation, Stop.
+    Always returns a valid dict (empty {} when nothing to inject/override).
+    """
+    sid = str(data.get("conversationId") or "").strip()
+    ws = _agy_workspace(data)
+    ev = (event or data.get("hookEventName") or "").strip()
+
+    if ev == "SessionStart":
+        if not sidecar_listening():
+            spawn_sidecar()
+            return {}
+        if sid:
+            relay(
+                {"action": "register", "session_id": sid, "host": "antigravity", "workspace": ws},
+                timeout=0.4,
+            )
+            ctx, _ = poll_relay_context(sid, host="antigravity", workspace=ws, timeout=0.3)
+            if ctx:
+                return {"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}
+        return {}
+
+    if ev == "PreInvocation":
+        inv_num = int(data.get("invocationNum", 0) or 0)
+        if not sidecar_listening():
+            if inv_num == 0:
+                ensure_sidecar_bg()
+            return {}
+        if inv_num == 0:
+            last_input = str(data.get("lastUserInput") or "").strip()
+            res = pre_llm_call(
+                last_input,
+                session_id=sid,
+                host="antigravity",
+                workspace=ws,
+                timeout=_PRE_LLM_TIMEOUT_S,
+            )
+            ctx = (res or {}).get("context")
+            if ctx:
+                return {
+                    "injectSteps": [{"systemMessage": {"systemMessage": ctx}}],
+                    "terminationBehavior": "",
+                }
+            if sid and not last_input:
+                ctx, _ = poll_relay_context(sid, host="antigravity", workspace=ws, timeout=0.25)
+                if ctx:
+                    return {
+                        "injectSteps": [{"systemMessage": {"systemMessage": ctx}}],
+                        "terminationBehavior": "",
+                    }
+            return {}
+
+        # invocationNum > 0: ultra-fast relay-only peek mid-turn (no RAG)
+        ctx, _ = poll_relay_context(sid, host="antigravity", workspace=ws, timeout=0.25)
+        if ctx:
+            return {
+                "injectSteps": [{"systemMessage": {"systemMessage": ctx}}],
+                "terminationBehavior": "",
+            }
+        return {}
+
+    if ev == "Stop":
+        reason = str(data.get("terminationReason") or "NO_TOOL_CALL").strip()
+        if reason in ("USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_CUSTOM_HOOK"):
+            return {}
+        ctx, _ = poll_relay_context(sid, host="antigravity", workspace=ws, timeout=0.25)
+        if ctx:
+            return {"decision": "continue", "reason": ctx}
+        return {}
+
+    return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
-    if len(args) >= 2 and args[0] == "claude-hook":
-        event = args[1]
+    if len(args) >= 2 and args[0] in ("claude-hook", "agy-hook"):
+        mode, event = args[0], args[1]
         raw = ""
         try:
             if not sys.stdin.isatty():
@@ -318,7 +465,11 @@ def main(argv: list[str] | None = None) -> int:
             data = json.loads(raw) if raw.strip() else {}
         except Exception:
             data = {}
-        out = handle_claude_code_event(event, data if isinstance(data, dict) else {})
+        payload = data if isinstance(data, dict) else {}
+        if mode == "claude-hook":
+            out = handle_claude_code_event(event, payload)
+        else:
+            out = handle_antigravity_event(event, payload)
         if out is not None:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()

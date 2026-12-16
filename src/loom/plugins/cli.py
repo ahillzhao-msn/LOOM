@@ -63,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
                 "capabilities": sorted(adapter.capabilities),
                 "supports_hooks": adapter.supports_hooks,
                 "supports_auto_relay": adapter.supports_auto_relay,
+                "supports_midturn_relay": adapter.supports_midturn_relay,
+                "supports_compaction_hooks": adapter.supports_compaction_hooks,
                 "hook_events": list(adapter.hook_events()),
                 "target": str(target) if target else None,
                 "verified": rep.ok,

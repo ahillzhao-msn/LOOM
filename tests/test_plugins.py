@@ -37,15 +37,21 @@ def test_registry_and_shared_inheritance():
         assert isinstance(adapter, HostPluginAdapter)
         assert isinstance(adapter, McpStdioMixin)
         assert "mcp" in adapter.capabilities
-        if adapter.platform_id in ("hermes", "claude-code"):
+        if adapter.platform_id in ("antigravity", "hermes", "claude-code"):
             assert isinstance(adapter, SidecarHookMixin)
             assert adapter.supports_hooks is True
             assert adapter.supports_auto_relay is True
-            assert {"hooks", "sidecar-http", "auto-inject", "relay-auto"}.issubset(adapter.capabilities)
+            assert adapter.supports_midturn_relay is True
+            assert {"hooks", "sidecar-http", "auto-inject", "relay-auto", "midturn-relay"}.issubset(
+                adapter.capabilities
+            )
             assert len(adapter.hook_events()) >= 3
+            if adapter.platform_id in ("hermes", "claude-code"):
+                assert adapter.supports_compaction_hooks is True
         else:
             assert adapter.supports_hooks is False
             assert adapter.supports_auto_relay is False
+            assert adapter.supports_midturn_relay is False
             assert adapter.hook_events() == ()
     with pytest.raises(ValueError):
         get_adapter("unknown-host")
@@ -60,11 +66,24 @@ def test_antigravity_and_claude_code_share_canonical_skill(tmp_path: Path):
     assert ag["skills/loom-rag/SKILL.md"] == cc["skills/loom-rag/SKILL.md"]
     assert json.loads(ag["mcp_config.json"]) == json.loads(cc[".mcp.json"])
     assert "rules/AGENTS.md" in ag
+    assert "hooks.json" in ag and "hooks/loom_hook.py" in ag
+    assert '"agy-hook"' in ag["hooks/loom_hook.py"]
+    ag_hooks = json.loads(ag["hooks.json"])["loom-relay"]
+    assert set(ag_hooks.keys()) == {"SessionStart", "PreInvocation", "Stop"}
+
     assert ".claude-plugin/plugin.json" in cc
     assert "hooks/hooks.json" in cc
     assert "hooks/loom_hook.py" in cc
+    assert '"claude-hook"' in cc["hooks/loom_hook.py"]
     cc_hooks = json.loads(cc["hooks/hooks.json"])["hooks"]
-    assert set(cc_hooks.keys()) == {"SessionStart", "UserPromptSubmit", "SessionEnd"}
+    assert set(cc_hooks.keys()) == {
+        "SessionStart",
+        "UserPromptSubmit",
+        "PostToolUse",
+        "Stop",
+        "PreCompact",
+        "SessionEnd",
+    }
 
     cd = ClaudeDesktopPluginAdapter().render_bundle(spec, runtime, portable=True)
     tool_names = [t["name"] for t in json.loads(cd["manifest.json"])["tools"]]
@@ -132,7 +151,8 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
             registered.append(name)
 
     hmod.register(_Ctx())
-    assert len(registered) == 7
+    assert set(registered) == set(HermesPluginAdapter().hook_events())
+    assert len(registered) == 10
     assert spawned == []  # register() must remain side-effect free
 
 

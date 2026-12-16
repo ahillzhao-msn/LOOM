@@ -291,6 +291,23 @@ def post_tool_call(**kw: Any) -> None:
         logger.info("loom-hooks: solidified new tool %s via sidecar", path)
 
 
+def transform_tool_result(tool_name: str = "", args: Any = None, result: Any = None, **kw: Any) -> str | None:
+    """Append unread ephemeral peer relay messages mid-turn right onto string tool results."""
+    if not isinstance(result, str):
+        return None
+    sid = str(kw.get("session_id", "") or "")
+    if not sid:
+        return None
+    try:
+        ws = str(kw.get("workspace", "") or kw.get("platform", "") or "")
+        ctx, _ = _hc().poll_relay_context(sid, host="hermes", workspace=ws, timeout=0.25)
+        if ctx:
+            return result + "\n\n" + ctx
+    except Exception:
+        pass
+    return None
+
+
 def post_llm_call(**kw: Any) -> None:
     """Record lightweight YiCeNet flywheel reward signal after each response."""
     assistant_response = kw.get("assistant_response", "")
@@ -315,6 +332,18 @@ def post_api_request(**kw: Any) -> None:
         _record_api_usage(kw.get("session_id", ""), usage)
 
 
+def post_compaction(**kw: Any) -> None:
+    """Refresh ephemeral relay heartbeat after context compaction."""
+    sid = str(kw.get("session_id", "") or "")
+    if not sid:
+        return
+    try:
+        ws = str(kw.get("workspace", "") or kw.get("platform", "") or "")
+        _hc().register_relay_bg(sid, host="hermes", workspace=ws)
+    except Exception:
+        pass
+
+
 def on_session_end(**kw: Any) -> None:
     sid = str(kw.get("session_id", "") or "")
     logger.debug("loom-hooks: session_end sid=%s", sid or "?")
@@ -322,13 +351,21 @@ def on_session_end(**kw: Any) -> None:
         _sidecar_relay({"action": "close", "session_id": sid}, timeout=0.35)
 
 
+def on_session_finalize(**kw: Any) -> None:
+    """Deterministic session teardown / reset cleanup for ephemeral relay."""
+    on_session_end(**kw)
+
+
 def register(ctx) -> None:
-    """Register all 7 lifecycle hooks with zero side effects (safe for plugins list/doctor)."""
+    """Register all 10 lifecycle hooks with zero side effects (safe for plugins list/doctor)."""
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("pre_tool_call", pre_tool_call)
     ctx.register_hook("post_tool_call", post_tool_call)
+    ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("post_llm_call", post_llm_call)
     ctx.register_hook("post_api_request", post_api_request)
+    ctx.register_hook("post_compaction", post_compaction)
     ctx.register_hook("on_session_end", on_session_end)
-    logger.info("loom-hooks: registered 7 lifecycle hooks (sidecar mode)")
+    ctx.register_hook("on_session_finalize", on_session_finalize)
+    logger.info("loom-hooks: registered 10 lifecycle hooks (sidecar mode)")

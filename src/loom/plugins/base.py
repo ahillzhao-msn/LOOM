@@ -25,6 +25,8 @@ CAP_HOOKS = "hooks"
 CAP_SIDECAR_HTTP = "sidecar-http"
 CAP_AUTO_INJECT = "auto-inject"
 CAP_RELAY_AUTO = "relay-auto"
+CAP_MIDTURN_RELAY = "midturn-relay"
+CAP_COMPACTION_HOOKS = "compaction-hooks"
 CAP_MARKETPLACE = "marketplace"
 CAP_CLI_VALIDATE = "cli-validate"
 CAP_MCPB_MANIFEST = "mcpb-manifest"
@@ -316,7 +318,7 @@ class SidecarHookMixin:
         return Path(runtime.python_exe).as_posix()
 
     @staticmethod
-    def render_hook_dispatcher_py(spec: PluginSpec) -> str:
+    def render_hook_dispatcher_py(spec: PluginSpec, *, hook_mode: str = "claude-hook") -> str:
         """Thin stdlib shim delegating hook events to ~/.loom/sidecar/hook_client.py."""
         return (
             '"""LOOM plugin hook dispatcher delegating to ~/.loom/sidecar/hook_client.py."""\n'
@@ -332,7 +334,7 @@ class SidecarHookMixin:
             "        sys.path.insert(0, s)\n"
             "    try:\n"
             "        import hook_client\n"
-            f'        return int(hook_client.main(["claude-hook", *sys.argv[1:]]))\n'
+            f'        return int(hook_client.main(["{hook_mode}", *sys.argv[1:]]))\n'
             "    except Exception:\n"
             "        return 0\n\n\n"
             'if __name__ == "__main__":\n'
@@ -356,6 +358,16 @@ class HostPluginAdapter(ABC):
     def supports_auto_relay(self) -> bool:
         """Whether peer relay messages auto-register and auto-inject via hooks."""
         return CAP_RELAY_AUTO in self.capabilities
+
+    @property
+    def supports_midturn_relay(self) -> bool:
+        """Whether peer relay messages inject mid-turn after tool execution without user input."""
+        return CAP_MIDTURN_RELAY in self.capabilities
+
+    @property
+    def supports_compaction_hooks(self) -> bool:
+        """Whether lifecycle hooks run around context compaction boundaries."""
+        return CAP_COMPACTION_HOOKS in self.capabilities
 
     def hook_events(self) -> tuple[str, ...]:
         """Lifecycle hook events registered by this adapter (empty for MCP-only hosts)."""

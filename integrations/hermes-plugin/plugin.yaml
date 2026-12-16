@@ -15,6 +15,9 @@ hooks:
   - pre_llm_call
   - pre_tool_call
   - post_tool_call
+  - transform_tool_result
   - post_llm_call
   - post_api_request
+  - post_compaction
   - on_session_end
+  - on_session_finalize

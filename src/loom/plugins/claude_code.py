@@ -8,9 +8,11 @@ from pathlib import Path
 from loom.plugins.base import (
     CAP_AUTO_INJECT,
     CAP_CLI_VALIDATE,
+    CAP_COMPACTION_HOOKS,
     CAP_HOOKS,
     CAP_MARKETPLACE,
     CAP_MCP,
+    CAP_MIDTURN_RELAY,
     CAP_RELAY_AUTO,
     CAP_SIDECAR_HTTP,
     CAP_SKILLS,
@@ -41,12 +43,14 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
         CAP_SIDECAR_HTTP,
         CAP_AUTO_INJECT,
         CAP_RELAY_AUTO,
+        CAP_MIDTURN_RELAY,
+        CAP_COMPACTION_HOOKS,
         CAP_MARKETPLACE,
         CAP_CLI_VALIDATE,
     })
 
     def hook_events(self) -> tuple[str, ...]:
-        return ("SessionStart", "UserPromptSubmit", "SessionEnd")
+        return ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd")
 
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
         claude_dir = runtime.home / ".claude"
@@ -208,7 +212,7 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
             f"local RAG & ephemeral relay sidecar on `127.0.0.1:{spec.sidecar_port}`, exposing "
             "`loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, and `loom_relay` "
             "over stdio MCP alongside native lifecycle hooks (`SessionStart`, `UserPromptSubmit`, "
-            "`SessionEnd`) and the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model "
+            "`PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) and the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model "
             "and one ChromaDB handle across Hermes, Antigravity, Claude Code, and Claude Desktop with "
             "zero HNSW lock conflicts.\n\n"
             "## Install\n\n"
