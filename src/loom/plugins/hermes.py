@@ -7,27 +7,50 @@ import shutil
 from pathlib import Path
 
 from loom.plugins.base import (
+    CAP_AUTO_INJECT,
+    CAP_HOOKS,
+    CAP_MCP,
+    CAP_RELAY_AUTO,
+    CAP_SIDECAR_HTTP,
     HostPluginAdapter,
     InstallReport,
     McpStdioMixin,
     PluginSpec,
     RuntimeEnv,
+    SidecarHookMixin,
     VerifyReport,
 )
 
 
-class HermesPluginAdapter(McpStdioMixin, HostPluginAdapter):
+class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
     """Packages LOOM for Hermes Agent & Hermes Desktop (7 lifecycle hooks + MCP server).
 
     Provides both:
-      1. Passive auto-injection & new-tool solidification via stdlib hooks (plugins/loom-hooks),
-      2. Active MCP tools (loom_query / loom_solidify / loom_health) via config.yaml mcp_servers.loom,
-         sharing the exact same ~/.loom/sidecar/mcp_server.py and 127.0.0.1:7790 sidecar.
+      1. Passive auto-injection, ephemeral relay, & new-tool solidification via stdlib hooks (plugins/loom-hooks),
+      2. Active MCP tools (loom_query / loom_solidify / loom_health / loom_flywheel / loom_relay)
+         via config.yaml mcp_servers.loom sharing ~/.loom/sidecar and 127.0.0.1:7790.
     """
 
     platform_id = "hermes"
     display_name = "Hermes Agent / Desktop"
-    capabilities = frozenset({"hooks", "sidecar-http", "auto-inject", "mcp"})
+    capabilities = frozenset({
+        CAP_HOOKS,
+        CAP_SIDECAR_HTTP,
+        CAP_AUTO_INJECT,
+        CAP_RELAY_AUTO,
+        CAP_MCP,
+    })
+
+    def hook_events(self) -> tuple[str, ...]:
+        return (
+            "on_session_start",
+            "pre_llm_call",
+            "pre_tool_call",
+            "post_tool_call",
+            "post_llm_call",
+            "post_api_request",
+            "on_session_end",
+        )
 
     def detect_hermes_home(self, runtime: RuntimeEnv) -> Path | None:
         local_app = Path(os.environ.get("LOCALAPPDATA", runtime.home / "AppData" / "Local"))
@@ -137,8 +160,8 @@ class HermesPluginAdapter(McpStdioMixin, HostPluginAdapter):
             try:
                 py_compile.compile(str(init_py), doraise=True)
                 src = init_py.read_text(encoding="utf-8")
-                if "def register(" in src and "/pre_llm_call" in src and "/solidify" in src:
-                    checks.append("OK __init__.py (py_compile + /pre_llm_call + /solidify)")
+                if "def register(" in src and ("hook_client" in src or "/pre_llm_call" in src) and "/solidify" in src:
+                    checks.append("OK __init__.py (py_compile + hook_client)")
                 else:
                     errors.append("__init__.py missing expected register() or sidecar HTTP routes")
             except Exception as exc:
@@ -214,11 +237,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-import socket
-import subprocess
+import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -228,128 +249,34 @@ logger = logging.getLogger("loom-hooks")
 _SIDECAR_DIR = Path.home() / ".loom" / "sidecar"
 _DEFAULT_PORT = {port}
 _BUDGET_S = 0.8
-_SOLIDIFY_TIMEOUT_S = 1.5
 _YICENET_BUFFER = str(Path.home() / "YiCeNet" / "data" / "flywheel_buffer.jsonl")
 
 _session_usage: dict[str, dict[str, float]] = {{}}
 _pre_tool_state: dict[str, dict[str, Any]] = {{}}
-_spawn_lock = threading.Lock()
-_last_spawn = 0.0
 
 
-# ── Sidecar Client (stdlib only) ─────────────────────────────────────────────
+# ── Shared Hook Client Delegate (~/.loom/sidecar/hook_client.py) ─────────────
 
 
-def _sidecar_cfg() -> dict[str, Any]:
-    try:
-        return json.loads((_SIDECAR_DIR / "config.json").read_text(encoding="utf-8"))
-    except Exception:
-        return {{}}
-
-
-def _sidecar_port() -> int:
-    return int(_sidecar_cfg().get("port", _DEFAULT_PORT))
-
-
-def _sidecar_url(path: str) -> str:
-    return f"http://127.0.0.1:{{_sidecar_port()}}{{path}}"
-
-
-def _sidecar_healthy(timeout: float = 0.25) -> bool:
-    try:
-        with urllib.request.urlopen(_sidecar_url("/health"), timeout=timeout) as r:
-            return r.status == 200
-    except Exception:
-        return False
-
-
-def _spawn_sidecar() -> None:
-    """Start the sidecar detached and windowless. Never blocks, never raises."""
-    global _last_spawn
-    with _spawn_lock:
-        if time.monotonic() - _last_spawn < 60:
-            return
-        _last_spawn = time.monotonic()
-    try:
-        cfg = _sidecar_cfg()
-        py = cfg.get("python")
-        server = _SIDECAR_DIR / "server.py"
-        if not py or not os.path.exists(py) or not server.exists():
-            logger.warning("loom sidecar not startable (python=%s server=%s)", py, server.exists())
-            return
-        env = {{
-            k: v
-            for k, v in os.environ.items()
-            if k.upper()
-            not in (
-                "PYTHONPATH",
-                "PYTHONHOME",
-                "VIRTUAL_ENV",
-                "PYTHONSTARTUP",
-                "__PYVENV_LAUNCHER__",
-                "UV_PYTHON",
-                "PYTHONSAFEPATH",
-                "PYTHONUSERBASE",
-            )
-        }}
-        env["PYTHONNOUSERSITE"] = "1"
-        exe, kw = py, {{}}
-        if os.name == "nt":
-            flags = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-            try:
-                cfgf = Path(py).parent.parent / "pyvenv.cfg"
-                home = next(
-                    (
-                        ln.split("=", 1)[1].strip()
-                        for ln in cfgf.read_text(encoding="utf-8").splitlines()
-                        if ln.lower().startswith("home")
-                    ),
-                    "",
-                )
-                basew = Path(home) / "pythonw.exe"
-                if basew.exists():
-                    exe = str(basew)
-                    env["__PYVENV_LAUNCHER__"] = py
-            except Exception:
-                pass
-            si = subprocess.STARTUPINFO()
-            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-            si.wShowWindow = 0
-            kw = {{"creationflags": flags, "startupinfo": si}}
-        subprocess.Popen(
-            [exe, str(server)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            env=env,
-            **kw,
-        )
-        logger.info("loom sidecar spawned")
-    except Exception as e:
-        logger.warning("loom sidecar spawn failed: %s", e)
+def _hc():
+    """Lazy-load shared stdlib sidecar client (never runs during register())."""
+    if str(_SIDECAR_DIR) not in sys.path:
+        sys.path.insert(0, str(_SIDECAR_DIR))
+    import hook_client
+    return hook_client
 
 
 def _ensure_sidecar_bg() -> None:
-    def run() -> None:
-        if not _sidecar_healthy(0.5):
-            _spawn_sidecar()
-
-    threading.Thread(target=run, daemon=True, name="loom-sidecar-ensure").start()
+    try:
+        _hc().ensure_sidecar_bg()
+    except Exception as e:
+        logger.debug("loom sidecar ensure skipped: %s", e)
 
 
 def _sidecar_relay(payload: dict[str, Any], timeout: float = 0.4) -> dict[str, Any] | None:
-    """Best-effort ephemeral relay request against local sidecar. Never raises."""
+    """Best-effort ephemeral relay request against local sidecar (/relay). Never raises."""
     try:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            _sidecar_url("/relay"),
-            data=body,
-            method="POST",
-            headers={{"Content-Type": "application/json; charset=utf-8"}},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return _hc().relay(payload, timeout=timeout)
     except Exception:
         return None
 
@@ -357,24 +284,7 @@ def _sidecar_relay(payload: dict[str, Any], timeout: float = 0.4) -> dict[str, A
 def _sidecar_solidify(insight: str, domain: str = "toolkit", source: str = "loom_hooks_tool") -> bool:
     """Persist a verified insight via the single-instance sidecar HTTP /solidify endpoint."""
     try:
-        socket.create_connection(("127.0.0.1", _sidecar_port()), timeout=0.15).close()
-    except OSError:
-        _ensure_sidecar_bg()
-        return False
-    body = json.dumps(
-        {{"insight": insight, "domain": domain, "source": source}},
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        _sidecar_url("/solidify"),
-        data=body,
-        method="POST",
-        headers={{"Content-Type": "application/json; charset=utf-8"}},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=_SOLIDIFY_TIMEOUT_S) as r:
-            res = json.loads(r.read().decode("utf-8"))
-        return res.get("status") == "ok"
+        return bool(_hc().solidify(insight, domain=domain, source=source))
     except Exception as e:
         logger.warning("loom sidecar solidify failed: %s: %s", type(e).__name__, e)
         return False
@@ -493,36 +403,25 @@ def on_session_start(**kw: Any) -> None:
 
 
 def pre_llm_call(**kw: Any) -> dict[str, str] | None:
-    """Inject LOOM context + YiCeNet prescription via sidecar with a 0.8s hard budget."""
+    """Inject LOOM + YiCeNet + ephemeral relay context via sidecar (/pre_llm_call, 0.8s budget)."""
     msg = kw.get("user_message", "")
     if not isinstance(msg, str) or not msg.strip():
         return None
     t0 = time.perf_counter()
     try:
-        socket.create_connection(("127.0.0.1", _sidecar_port()), timeout=0.15).close()
-    except OSError:
-        logger.info("loom sidecar not listening -> no injection, warming in background")
-        _ensure_sidecar_bg()
-        return None
-    body = json.dumps(
-        {{
-            "user_message": msg,
-            "session_id": kw.get("session_id", ""),
-            "host": "hermes",
-            "workspace": str(kw.get("workspace", "") or kw.get("platform", "") or ""),
-            "user_turns": _user_turns(kw.get("conversation_history", [])),
-        }},
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        _sidecar_url("/pre_llm_call"),
-        data=body,
-        method="POST",
-        headers={{"Content-Type": "application/json; charset=utf-8"}},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=_BUDGET_S) as r:
-            data = json.loads(r.read().decode("utf-8"))
+        hc = _hc()
+        if not hc.sidecar_listening():
+            logger.info("loom sidecar not listening -> no injection, warming in background")
+            _ensure_sidecar_bg()
+            return None
+        data = hc.pre_llm_call(
+            msg,
+            session_id=str(kw.get("session_id", "") or ""),
+            host="hermes",
+            workspace=str(kw.get("workspace", "") or kw.get("platform", "") or ""),
+            user_turns=_user_turns(kw.get("conversation_history", [])),
+            timeout=_BUDGET_S,
+        )
     except Exception as e:
         logger.warning(
             "loom sidecar unavailable (%s: %s) after %.0f ms -> no injection",
@@ -531,6 +430,8 @@ def pre_llm_call(**kw: Any) -> dict[str, str] | None:
             (time.perf_counter() - t0) * 1000,
         )
         _ensure_sidecar_bg()
+        return None
+    if not data:
         return None
     ctx = data.get("context")
     logger.info(

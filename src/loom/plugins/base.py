@@ -17,6 +17,19 @@ from pathlib import Path
 from typing import Any
 
 
+CAP_MCP = "mcp"
+CAP_SKILLS = "skills"
+CAP_RULES = "rules"
+CAP_LOGO = "logo"
+CAP_HOOKS = "hooks"
+CAP_SIDECAR_HTTP = "sidecar-http"
+CAP_AUTO_INJECT = "auto-inject"
+CAP_RELAY_AUTO = "relay-auto"
+CAP_MARKETPLACE = "marketplace"
+CAP_CLI_VALIDATE = "cli-validate"
+CAP_MCPB_MANIFEST = "mcpb-manifest"
+
+
 @dataclass(frozen=True)
 class RuntimeEnv:
     """Resolved host runtime paths used when rendering or installing plugins."""
@@ -72,6 +85,13 @@ class PluginSpec:
     )
     project_domains: tuple[str, ...] = (
         "PROJECT_LOOM", "PROJECT_GO", "PROJECT_YICENET", "PROJECT_DESIGN", "PROJECT_SSRS",
+    )
+    mcp_tools: tuple[dict[str, str], ...] = (
+        {"name": "loom_query", "description": "Semantic search over local LOOM RAG knowledge base"},
+        {"name": "loom_solidify", "description": "Persist verified insights into LOOM ChromaDB"},
+        {"name": "loom_health", "description": "Check LOOM sidecar health and auto-start if idle"},
+        {"name": "loom_flywheel", "description": "Inspect, audit, or rebuild LOOM knowledge flywheel"},
+        {"name": "loom_relay", "description": "Ephemeral in-memory cross-host live session messaging"},
     )
 
     def render_rules_markdown(self) -> str:
@@ -280,12 +300,66 @@ class McpStdioMixin:
         )
 
 
+class SidecarHookMixin:
+    """Shared lifecycle-hook contract and dispatcher helpers for hook-capable hosts.
+
+    Reused by hosts with native lifecycle hooks (Hermes Agent/Desktop, Claude Code)
+    so every hook-capable host shares ~/.loom/sidecar/hook_client.py and gains automatic
+    sidecar warmup, RAG injection, and zero-persistence cross-host relay delivery.
+    """
+
+    @staticmethod
+    def hook_python_cmd(runtime: RuntimeEnv, *, portable: bool = False) -> str:
+        """Return forward-slash Python path safe for Git Bash/sh/cmd hook runners."""
+        if portable:
+            return "python3"
+        return Path(runtime.python_exe).as_posix()
+
+    @staticmethod
+    def render_hook_dispatcher_py(spec: PluginSpec) -> str:
+        """Thin stdlib shim delegating hook events to ~/.loom/sidecar/hook_client.py."""
+        return (
+            '"""LOOM plugin hook dispatcher delegating to ~/.loom/sidecar/hook_client.py."""\n'
+            "from __future__ import annotations\n\n"
+            "import sys\n"
+            "from pathlib import Path\n\n\n"
+            "def main() -> int:\n"
+            '    sidecar = Path.home() / ".loom" / "sidecar"\n'
+            '    if not (sidecar / "hook_client.py").is_file():\n'
+            "        return 0\n"
+            "    s = str(sidecar)\n"
+            "    if s not in sys.path:\n"
+            "        sys.path.insert(0, s)\n"
+            "    try:\n"
+            "        import hook_client\n"
+            f'        return int(hook_client.main(["claude-hook", *sys.argv[1:]]))\n'
+            "    except Exception:\n"
+            "        return 0\n\n\n"
+            'if __name__ == "__main__":\n'
+            "    raise SystemExit(main())\n"
+        )
+
+
 class HostPluginAdapter(ABC):
     """Abstract base class defining the plugin contract for any AI host platform."""
 
     platform_id: str = ""
     display_name: str = ""
     capabilities: frozenset[str] = frozenset()
+
+    @property
+    def supports_hooks(self) -> bool:
+        """Whether this host platform supports native lifecycle hooks."""
+        return CAP_HOOKS in self.capabilities
+
+    @property
+    def supports_auto_relay(self) -> bool:
+        """Whether peer relay messages auto-register and auto-inject via hooks."""
+        return CAP_RELAY_AUTO in self.capabilities
+
+    def hook_events(self) -> tuple[str, ...]:
+        """Lifecycle hook events registered by this adapter (empty for MCP-only hosts)."""
+        return ()
 
     @abstractmethod
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
@@ -330,14 +404,14 @@ class HostPluginAdapter(ABC):
 
     @staticmethod
     def sync_sidecar_scripts(runtime: RuntimeEnv) -> list[str]:
-        """Ensure ~/.loom/sidecar/{server.py,mcp_server.py,relay.py} are up to date."""
+        """Ensure ~/.loom/sidecar/{server.py,mcp_server.py,relay.py,hook_client.py} are up to date."""
         repo_root = runtime.repo_root or Path(__file__).resolve().parents[3]
         src_dir = repo_root / "integrations" / "sidecar"
         copied: list[str] = []
         if not src_dir.is_dir():
             return copied
         runtime.sidecar_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("server.py", "mcp_server.py", "relay.py"):
+        for name in ("server.py", "mcp_server.py", "relay.py", "hook_client.py"):
             src = src_dir / name
             dst = runtime.sidecar_dir / name
             if src.is_file() and (not dst.exists() or src.read_text(encoding="utf-8") != dst.read_text(encoding="utf-8")):

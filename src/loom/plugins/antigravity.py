@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 
 from loom.plugins.base import (
+    CAP_LOGO,
+    CAP_MCP,
+    CAP_RULES,
+    CAP_SKILLS,
     HostPluginAdapter,
     InstallReport,
     McpStdioMixin,
@@ -19,7 +23,7 @@ class AntigravityPluginAdapter(McpStdioMixin, HostPluginAdapter):
 
     platform_id = "antigravity"
     display_name = "Antigravity (Gemini)"
-    capabilities = frozenset({"mcp", "skills", "rules", "logo"})
+    capabilities = frozenset({CAP_MCP, CAP_SKILLS, CAP_RULES, CAP_LOGO})
 
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
         cfg_root = runtime.home / ".gemini" / "config"

@@ -16,6 +16,7 @@ from loom.plugins import (
     McpStdioMixin,
     PluginSpec,
     RuntimeEnv,
+    SidecarHookMixin,
     export_repo_bundles,
     get_adapter,
     get_all_adapters,
@@ -36,8 +37,16 @@ def test_registry_and_shared_inheritance():
         assert isinstance(adapter, HostPluginAdapter)
         assert isinstance(adapter, McpStdioMixin)
         assert "mcp" in adapter.capabilities
-        if adapter.platform_id == "hermes":
-            assert {"hooks", "sidecar-http"}.issubset(adapter.capabilities)
+        if adapter.platform_id in ("hermes", "claude-code"):
+            assert isinstance(adapter, SidecarHookMixin)
+            assert adapter.supports_hooks is True
+            assert adapter.supports_auto_relay is True
+            assert {"hooks", "sidecar-http", "auto-inject", "relay-auto"}.issubset(adapter.capabilities)
+            assert len(adapter.hook_events()) >= 3
+        else:
+            assert adapter.supports_hooks is False
+            assert adapter.supports_auto_relay is False
+            assert adapter.hook_events() == ()
     with pytest.raises(ValueError):
         get_adapter("unknown-host")
 
@@ -52,6 +61,14 @@ def test_antigravity_and_claude_code_share_canonical_skill(tmp_path: Path):
     assert json.loads(ag["mcp_config.json"]) == json.loads(cc[".mcp.json"])
     assert "rules/AGENTS.md" in ag
     assert ".claude-plugin/plugin.json" in cc
+    assert "hooks/hooks.json" in cc
+    assert "hooks/loom_hook.py" in cc
+    cc_hooks = json.loads(cc["hooks/hooks.json"])["hooks"]
+    assert set(cc_hooks.keys()) == {"SessionStart", "UserPromptSubmit", "SessionEnd"}
+
+    cd = ClaudeDesktopPluginAdapter().render_bundle(spec, runtime, portable=True)
+    tool_names = [t["name"] for t in json.loads(cd["manifest.json"])["tools"]]
+    assert tool_names == ["loom_query", "loom_solidify", "loom_health", "loom_flywheel", "loom_relay"]
 
 
 def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):

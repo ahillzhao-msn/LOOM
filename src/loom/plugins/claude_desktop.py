@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 
 from loom.plugins.base import (
+    CAP_MCP,
+    CAP_MCPB_MANIFEST,
     HostPluginAdapter,
     InstallReport,
     McpStdioMixin,
@@ -25,7 +27,7 @@ class ClaudeDesktopPluginAdapter(McpStdioMixin, HostPluginAdapter):
 
     platform_id = "claude-desktop"
     display_name = "Claude Desktop"
-    capabilities = frozenset({"mcp", "mcpb-manifest"})
+    capabilities = frozenset({CAP_MCP, CAP_MCPB_MANIFEST})
 
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
         # 1. Windows MSIX data folder (e.g. %LOCALAPPDATA%\Claude-Data\claude_*\claude_desktop_config.json)
@@ -69,11 +71,7 @@ class ClaudeDesktopPluginAdapter(McpStdioMixin, HostPluginAdapter):
                     "env": entry["env"],
                 },
             },
-            "tools": [
-                {"name": "loom_query", "description": "Semantic search over local LOOM RAG knowledge base"},
-                {"name": "loom_solidify", "description": "Persist verified insights into LOOM ChromaDB"},
-                {"name": "loom_health", "description": "Check LOOM sidecar health and auto-start if idle"},
-            ],
+            "tools": list(spec.mcp_tools),
         }
         return {
             "claude_desktop_config.example.json": json.dumps(mcp_cfg, indent=2, ensure_ascii=False) + "\n",
@@ -103,7 +101,7 @@ class ClaudeDesktopPluginAdapter(McpStdioMixin, HostPluginAdapter):
             files_written=[str(target)],
             notes=[
                 "Merged mcpServers.loom into claude_desktop_config.json (preserved all sibling settings; .bak-pre-loom backup kept).",
-                "Restart Claude Desktop to activate loom_query / loom_solidify / loom_health.",
+                "Restart Claude Desktop to activate loom_query / loom_solidify / loom_health / loom_flywheel / loom_relay.",
             ],
         )
 

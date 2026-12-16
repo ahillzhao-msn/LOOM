@@ -61,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
                 "platform": adapter.platform_id,
                 "display_name": adapter.display_name,
                 "capabilities": sorted(adapter.capabilities),
+                "supports_hooks": adapter.supports_hooks,
+                "supports_auto_relay": adapter.supports_auto_relay,
+                "hook_events": list(adapter.hook_events()),
                 "target": str(target) if target else None,
                 "verified": rep.ok,
             })

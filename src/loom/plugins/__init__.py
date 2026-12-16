@@ -17,11 +17,23 @@ from pathlib import Path
 
 from loom.plugins.antigravity import AntigravityPluginAdapter
 from loom.plugins.base import (
+    CAP_AUTO_INJECT,
+    CAP_CLI_VALIDATE,
+    CAP_HOOKS,
+    CAP_LOGO,
+    CAP_MARKETPLACE,
+    CAP_MCP,
+    CAP_MCPB_MANIFEST,
+    CAP_RELAY_AUTO,
+    CAP_RULES,
+    CAP_SIDECAR_HTTP,
+    CAP_SKILLS,
     HostPluginAdapter,
     InstallReport,
     McpStdioMixin,
     PluginSpec,
     RuntimeEnv,
+    SidecarHookMixin,
     VerifyReport,
 )
 from loom.plugins.claude_code import ClaudeCodePluginAdapter
@@ -82,11 +94,23 @@ def export_repo_bundles(
 
 
 __all__ = [
+    "CAP_AUTO_INJECT",
+    "CAP_CLI_VALIDATE",
+    "CAP_HOOKS",
+    "CAP_LOGO",
+    "CAP_MARKETPLACE",
+    "CAP_MCP",
+    "CAP_MCPB_MANIFEST",
+    "CAP_RELAY_AUTO",
+    "CAP_RULES",
+    "CAP_SIDECAR_HTTP",
+    "CAP_SKILLS",
     "PluginSpec",
     "RuntimeEnv",
     "InstallReport",
     "VerifyReport",
     "McpStdioMixin",
+    "SidecarHookMixin",
     "HostPluginAdapter",
     "AntigravityPluginAdapter",
     "ClaudeCodePluginAdapter",

@@ -35,6 +35,14 @@
     {
       "name": "loom_health",
       "description": "Check LOOM sidecar health and auto-start if idle"
+    },
+    {
+      "name": "loom_flywheel",
+      "description": "Inspect, audit, or rebuild LOOM knowledge flywheel"
+    },
+    {
+      "name": "loom_relay",
+      "description": "Ephemeral in-memory cross-host live session messaging"
     }
   ]
 }

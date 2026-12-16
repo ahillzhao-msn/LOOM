@@ -2,21 +2,28 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RELAY_PATH = Path(__file__).resolve().parent.parent / "integrations" / "sidecar" / "relay.py"
+HOOK_CLIENT_PATH = Path(__file__).resolve().parent.parent / "integrations" / "sidecar" / "hook_client.py"
 
 
-def _load_relay_cls():
-    spec = importlib.util.spec_from_file_location("loom_sidecar_relay", RELAY_PATH)
+def _load_mod(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    return mod.RelayHub
+    return mod
+
+
+def _load_relay_cls():
+    return _load_mod("loom_sidecar_relay", RELAY_PATH).RelayHub
 
 
 def test_register_route_and_close():
@@ -90,3 +97,72 @@ def test_ttl_expiration_auto_prunes_sessions():
     hub._sessions["short-lived"].last_seen -= 20.0
     assert hub.active_count() == 0
     assert hub.peers()["count"] == 0
+
+
+def test_claude_code_hook_lifecycle_with_live_relay_hub(monkeypatch):
+    RelayHub = _load_relay_cls()
+    hc = _load_mod("loom_sidecar_hook_client", HOOK_CLIENT_PATH)
+    hub = RelayHub()
+
+    class _Handler(BaseHTTPRequestHandler):
+        def _reply(self, code: int, body: dict) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length", 0))
+            p = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            if self.path == "/relay":
+                act = p.get("action")
+                if act == "register":
+                    self._reply(200, hub.register(p.get("session_id", ""), host=p.get("host", "unknown"), workspace=p.get("workspace", "")))
+                elif act == "poll":
+                    self._reply(200, hub.poll(p.get("session_id", ""), host=p.get("host", ""), workspace=p.get("workspace", "")))
+                elif act == "close":
+                    self._reply(200, hub.close(p.get("session_id", "")))
+                else:
+                    self._reply(200, hub.peers())
+            elif self.path == "/pre_llm_call":
+                polled = hub.poll(p.get("session_id", ""), host=p.get("host", ""), workspace=p.get("workspace", ""))
+                ctx = hc._format_poll_messages(polled.get("messages") or [])
+                self._reply(200, {"context": ctx or None, "ms": {"total": 1}})
+            else:
+                self._reply(404, {})
+
+        def log_message(self, *args) -> None:
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        monkeypatch.setattr(hc, "sidecar_port", lambda: port)
+
+        # 1. SessionStart registers Claude Code session under workspace GSI
+        assert hc.handle_claude_code_event("SessionStart", {"session_id": "cc-42", "cwd": "/tmp/GSI"}) is None
+        peers = hub.peers(host="claude-code")["peers"]
+        assert len(peers) == 1 and peers[0]["session_id"] == "cc-42" and peers[0]["workspace"] == "GSI"
+
+        # 2. Peer (e.g. Antigravity) sends a live question to claude-code
+        hub.send(to="claude-code", message="Can you pause soon?", from_session="ag-main", host="antigravity", topic="sync")
+
+        # 3. UserPromptSubmit receives the peer relay message automatically in hookSpecificOutput
+        out = hc.handle_claude_code_event("UserPromptSubmit", {"session_id": "cc-42", "cwd": "/tmp/GSI", "prompt": "continue"})
+        assert out is not None
+        hook_out = out["hookSpecificOutput"]
+        assert hook_out["hookEventName"] == "UserPromptSubmit"
+        assert "Can you pause soon?" in hook_out["additionalContext"]
+
+        # 4. SessionEnd closes cc-42; peer ag-main stays open until it closes too
+        hc.handle_claude_code_event("SessionEnd", {"session_id": "cc-42"})
+        assert hub.peers(host="claude-code")["count"] == 0
+        hub.close("ag-main")
+        assert hub.active_count() == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()

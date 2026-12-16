@@ -1,6 +1,6 @@
 # LOOM Local RAG — Claude Code Plugin
 
-LOOM Local RAG connects Claude Code to the shared single-instance LOOM local RAG sidecar on `127.0.0.1:7790`, exposing `loom_query`, `loom_solidify`, and `loom_health` over stdio MCP alongside the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model and one ChromaDB handle across Hermes, Antigravity, Claude Code, and Claude Desktop with zero HNSW lock conflicts.
+LOOM Local RAG connects Claude Code to the shared single-instance LOOM local RAG & ephemeral relay sidecar on `127.0.0.1:7790`, exposing `loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, and `loom_relay` over stdio MCP alongside native lifecycle hooks (`SessionStart`, `UserPromptSubmit`, `SessionEnd`) and the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model and one ChromaDB handle across Hermes, Antigravity, Claude Code, and Claude Desktop with zero HNSW lock conflicts.
 
 ## Install
 

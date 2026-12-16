@@ -2,20 +2,30 @@
 from __future__ import annotations
 
 import json
+import py_compile
 from pathlib import Path
 
 from loom.plugins.base import (
+    CAP_AUTO_INJECT,
+    CAP_CLI_VALIDATE,
+    CAP_HOOKS,
+    CAP_MARKETPLACE,
+    CAP_MCP,
+    CAP_RELAY_AUTO,
+    CAP_SIDECAR_HTTP,
+    CAP_SKILLS,
     HostPluginAdapter,
     InstallReport,
     McpStdioMixin,
     PluginSpec,
     RuntimeEnv,
+    SidecarHookMixin,
     VerifyReport,
 )
 
 
-class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
-    """Packages LOOM as a native Claude Code plugin (.claude-plugin + .mcp.json + skills).
+class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
+    """Packages LOOM as a native Claude Code plugin (.claude-plugin + .mcp.json + hooks + skills).
 
     Supports both:
       1. Direct user-local plugin installation at ~/.claude/skills/loom/ (auto-loaded as loom@skills-dir),
@@ -24,7 +34,19 @@ class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
 
     platform_id = "claude-code"
     display_name = "Claude Code"
-    capabilities = frozenset({"mcp", "skills", "marketplace", "cli-validate"})
+    capabilities = frozenset({
+        CAP_MCP,
+        CAP_SKILLS,
+        CAP_HOOKS,
+        CAP_SIDECAR_HTTP,
+        CAP_AUTO_INJECT,
+        CAP_RELAY_AUTO,
+        CAP_MARKETPLACE,
+        CAP_CLI_VALIDATE,
+    })
+
+    def hook_events(self) -> tuple[str, ...]:
+        return ("SessionStart", "UserPromptSubmit", "SessionEnd")
 
     def detect_target(self, runtime: RuntimeEnv) -> Path | None:
         claude_dir = runtime.home / ".claude"
@@ -53,6 +75,12 @@ class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
                 ensure_ascii=False,
             ) + "\n",
             f"skills/{spec.skill_name}/SKILL.md": spec.render_skill_markdown(),
+            "hooks/hooks.json": json.dumps(
+                self._build_hooks_manifest(runtime, portable=portable),
+                indent=2,
+                ensure_ascii=False,
+            ) + "\n",
+            "hooks/loom_hook.py": self.render_hook_dispatcher_py(spec),
             "README.md": self._render_readme(spec),
         }
         svg = spec.load_logo_svg(runtime.repo_root)
@@ -111,6 +139,8 @@ class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
         for rel in (
             ".claude-plugin/plugin.json",
             ".mcp.json",
+            "hooks/hooks.json",
+            "hooks/loom_hook.py",
             f"skills/{spec.skill_name}/SKILL.md",
         ):
             p = target / rel
@@ -122,10 +152,23 @@ class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
                     data = self.validate_json_file(p)
                     if rel == ".mcp.json" and spec.mcp_server_name not in (data.get("mcpServers") or {}):
                         errors.append(f"mcpServers.{spec.mcp_server_name} missing in {rel}")
+                    elif rel == "hooks/hooks.json":
+                        hooks_map = data.get("hooks") or {}
+                        missing = [ev for ev in self.hook_events() if ev not in hooks_map]
+                        if missing:
+                            errors.append(f"hooks/hooks.json missing events: {', '.join(missing)}")
+                        else:
+                            checks.append("OK hooks/hooks.json")
                     else:
                         checks.append(f"OK {rel}")
                 except Exception as exc:
                     errors.append(f"Invalid JSON in {rel}: {exc}")
+            elif rel.endswith(".py"):
+                try:
+                    py_compile.compile(str(p), doraise=True)
+                    checks.append(f"OK {rel} (py_compile)")
+                except Exception as exc:
+                    errors.append(f"Invalid Python in {rel}: {exc}")
             else:
                 checks.append(f"OK {rel}")
         return VerifyReport(
@@ -136,15 +179,38 @@ class ClaudeCodePluginAdapter(McpStdioMixin, HostPluginAdapter):
             errors=errors,
         )
 
+    def _build_hooks_manifest(self, runtime: RuntimeEnv, *, portable: bool = False) -> dict:
+        py_cmd = self.hook_python_cmd(runtime, portable=portable)
+        hooks_map = {
+            ev: [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f'"{py_cmd}" "${{CLAUDE_PLUGIN_ROOT}}/hooks/loom_hook.py" {ev}',
+                            "timeout": 5,
+                        }
+                    ]
+                }
+            ]
+            for ev in self.hook_events()
+        }
+        return {
+            "description": "LOOM sidecar auto-register, passive RAG/relay injection, and ephemeral cleanup.",
+            "hooks": hooks_map,
+        }
+
     @staticmethod
     def _render_readme(spec: PluginSpec) -> str:
         return (
             f"# {spec.display_name} — Claude Code Plugin\n\n"
             f"{spec.display_name} connects Claude Code to the shared single-instance LOOM "
-            f"local RAG sidecar on `127.0.0.1:{spec.sidecar_port}`, exposing `loom_query`, "
-            "`loom_solidify`, and `loom_health` over stdio MCP alongside the `loom-rag` skill. "
-            "It shares one ONNX `multilingual-e5-small` model and one ChromaDB handle across "
-            "Hermes, Antigravity, Claude Code, and Claude Desktop with zero HNSW lock conflicts.\n\n"
+            f"local RAG & ephemeral relay sidecar on `127.0.0.1:{spec.sidecar_port}`, exposing "
+            "`loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, and `loom_relay` "
+            "over stdio MCP alongside native lifecycle hooks (`SessionStart`, `UserPromptSubmit`, "
+            "`SessionEnd`) and the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model "
+            "and one ChromaDB handle across Hermes, Antigravity, Claude Code, and Claude Desktop with "
+            "zero HNSW lock conflicts.\n\n"
             "## Install\n\n"
             "From the GitHub marketplace:\n\n"
             "```text\n"
