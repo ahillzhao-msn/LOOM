@@ -21,6 +21,7 @@
 
 ### Fixes
 
+- DeepSeek Harness native plugin: align with DSH 0.3 — use the `agent/created` event (the old `agent/session-start` no longer exists), attach relay watchers to already-live agents after reload, and send RAG context as a `kind: "loom", form: "notice"` user-message source instead of the obsolete `kind: "plugin"` shape that crashed DSH on injection. The plugin also registers its bundled `loom-rag` skill at runtime.
 - `VectorStore.count_by_domain()`, `get_all()` and `get_by_domain()` no longer fail with `too many SQL variables` on large collections (reads are paged).
 - Recall failures are logged as warnings instead of being silently ignored.
 

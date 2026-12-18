@@ -5,7 +5,7 @@ Runs directly inside the DeepSeek Harness Node.js Cordis runtime with zero exter
 
 - **Native Tools** (`ctx.tools.register`): `loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, `loom_relay`
 - **Turn-Start RAG** (`agent/pre-step`): in-process `/pre_llm_call` injection (<800ms budget)
-- **True Idle Wakeup** (`agent/session-start` + `agent.steer`): long-poll `/relay` wakes idle agents and steers running agents in <1ms
+- **True Idle Wakeup** (`agent/created` + `agent.steer`): long-poll `/relay` wakes idle agents and steers running agents in <1ms
 - **Clean Teardown** (`agent.ctx.effect` + `ctx.effect`): closes ephemeral relay sessions immediately on dispose
 - **Live Skill**: `~/.dsh/skills/loom-rag/SKILL.md` (auto-watched by `@deepseek-ai/dsh-skill-filesystem`)
 

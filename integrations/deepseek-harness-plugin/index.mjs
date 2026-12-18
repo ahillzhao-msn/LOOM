@@ -7,7 +7,7 @@
  * Capabilities:
  *   - Native ctx.tools registration (loom_query, loom_solidify, loom_health, loom_flywheel, loom_relay)
  *   - In-process agent/pre-step RAG injection (<800ms budget, skips plugin-steered turns)
- *   - True idle-agent wakeup via per-agent long-poll (/relay poll) + agent.steer(...)
+ *   - True idle-agent wakeup via per-agent long-poll (/relay poll) + agent.steer(...) on agent/created
  *   - Deterministic /relay close cleanup on agent disposal and plugin reload
  */
 import { randomUUID } from "node:crypto";
@@ -15,13 +15,15 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const name = "loom";
 export const inject = ["tools"];
 
+
 const HOST_NAME = "deepseek-harness";
 const SIDECAR_DIR = join(homedir(), ".loom", "sidecar");
-const PLUGIN_SOURCE = Object.freeze({ kind: "plugin", plugin: "loom" });
+const PLUGIN_SOURCE = Object.freeze({ kind: "loom", form: "notice", summary: "LOOM knowledge context" });
 const TEXT_OUTPUT = Object.freeze({
   schema: {
     type: "object",
@@ -76,7 +78,7 @@ function resolveWorkspace(agent) {
 function extractBlocksText(messages) {
   const parts = [];
   for (const m of messages || []) {
-    if (m?.source?.kind === "plugin") continue;
+    if (m?.source?.kind === "loom") continue;
     for (const block of m?.content || []) {
       if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
         parts.push(block.text.trim());
@@ -348,6 +350,27 @@ export function apply(ctx, config = {}) {
   // 1. Register all 5 native tools directly on ctx.tools (zero stdio subprocesses)
   const toolDisposers = buildToolDefinitions(baseUrl).map((def) => ctx.tools.register(def));
 
+  // 1b. Publish the bundled loom-rag skill into DSH's runtime skill registry (when present).
+  try {
+    const skills = typeof ctx.get === "function" ? ctx.get("skills") : ctx.skills;
+    if (skills && typeof skills.register === "function") {
+      const skillFilePath = fileURLToPath(new URL("./skills/loom-rag/SKILL.md", import.meta.url));
+      const skillRaw = readFileSync(skillFilePath, "utf8");
+      const skillBody = skillRaw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+      skills.register({
+        name: "loom-rag",
+        description: "How to query, maintain, and solidify knowledge in the local LOOM RAG engine via the single-instance sidecar (127.0.0.1:7790) and MCP tools. Use when retrieving local project/SAP/IID/GIS knowledge, saving architectural decisions, or troubleshooting LOOM sidecar health.",
+        content: skillBody,
+        source: "runtime",
+        provider: "loom",
+        path: skillFilePath,
+        resourceBase: { kind: "directory", path: dirname(skillFilePath) },
+      });
+    }
+  } catch (err) {
+    ctx.logger?.warn?.(`loom: failed to register bundled loom-rag skill: ${String(err)}`);
+  }
+
   // Track active per-agent relay watchers so disposal cancels and closes cleanly
   const watchers = new Map();
 
@@ -402,8 +425,8 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // 2. Session lifecycle: warm sidecar, register peer, start idle-wakeup watcher, clean on dispose
-  ctx.on("agent/session-start", ({ agent }) => {
+  // 2. Agent lifecycle: warm sidecar, register peer, start idle-wakeup watcher, clean on dispose
+  function attachAgent(agent) {
     const sid = String(agent?.id || "").trim();
     if (!sid) return;
     const ws = resolveWorkspace(agent);
@@ -418,7 +441,17 @@ export function apply(ctx, config = {}) {
         agent.ctx.effect(() => () => stopWatcher(sid), `loom: relay cleanup ${sid}`);
       }
     }
-  });
+  }
+  ctx.on("agent/created", ({ agent }) => attachAgent(agent));
+  // agent/created is not replayed for agents that already existed when this plugin (re)loads.
+  try {
+    const agentRegistry = typeof ctx.get === "function" ? ctx.get("agents") : ctx.agents;
+    if (agentRegistry && typeof agentRegistry.list === "function") {
+      for (const agent of agentRegistry.list()) attachAgent(agent);
+    }
+  } catch (err) {
+    ctx.logger?.warn?.(`loom: could not enumerate existing agents: ${String(err)}`);
+  }
 
   // 3. Turn-start auto RAG injection via in-process /pre_llm_call (skips plugin-only steer turns)
   if (enableAutoRag) {

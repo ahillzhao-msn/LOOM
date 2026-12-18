@@ -352,7 +352,7 @@ assert.deepEqual(
 const qRes = await tools.get("loom_query").execute({{ query: "IW31" }}, {{}});
 assert.match(qRes.text, /IW31 order guide/);
 
-// 2. Idle agent wakeup via agent/session-start -> /relay poll -> agent.steer
+// 2. Idle agent wakeup via agent/created -> /relay poll -> agent.steer
 const steered = [];
 const agent = {{
   id: "dsh-session-42",
@@ -360,13 +360,14 @@ const agent = {{
   steer(msg) {{ steered.push(msg); }},
   ctx: {{ effect(fn) {{ agentDisposers.push(fn()); }} }},
 }};
-handlers.get("agent/session-start")({{ agent }});
+handlers.get("agent/created")({{ agent }});
 const deadline = Date.now() + 3000;
 while (steered.length === 0 && Date.now() < deadline) {{
   await new Promise((r) => setTimeout(r, 30));
 }}
 assert.equal(steered.length, 1);
-assert.equal(steered[0].source.kind, "plugin");
+assert.equal(steered[0].source.kind, "loom");
+assert.equal(steered[0].source.form, "notice");
 assert.match(steered[0].content[0].text, /Wake up idle DSH agent!/);
 
 // 3. agent/pre-step skips plugin-steered messages, injects RAG on human user messages
@@ -384,6 +385,8 @@ const injected = await preStep(
 );
 assert.equal(injected.messages.length, 2);
 assert.equal(injected.messages[1].content[0].text, "RAG_CONTEXT_BLOCK");
+assert.equal(injected.messages[1].source.kind, "loom");
+assert.equal(injected.messages[1].source.form, "notice");
 
 // 4. Clean disposal closes relay session and unregisters tools
 for (const d of agentDisposers) d();
