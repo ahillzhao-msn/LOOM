@@ -1,4 +1,4 @@
-"""Hermes Agent host plugin adapter (7 native lifecycle hooks over sidecar HTTP)."""
+"""Hermes Agent host plugin adapter (native lifecycle hooks and tools over sidecar HTTP)."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,7 @@ from loom.plugins.base import (
     CAP_HOOKS,
     CAP_MCP,
     CAP_MIDTURN_RELAY,
+    CAP_NATIVE_PLUGIN,
     CAP_RELAY_AUTO,
     CAP_SIDECAR_HTTP,
     HostPluginAdapter,
@@ -25,18 +26,22 @@ from loom.plugins.base import (
 
 
 class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
-    """Packages LOOM for Hermes Agent & Hermes Desktop (10 lifecycle hooks + MCP server).
+    """Packages LOOM for Hermes Agent & Hermes Desktop (10 lifecycle hooks + 5 native tools).
 
     Provides both:
       1. Passive auto-injection, mid-turn ephemeral relay, compaction refresh, & new-tool
          solidification via stdlib hooks (plugins/loom-hooks),
-      2. Active MCP tools (loom_query / loom_solidify / loom_health / loom_flywheel / loom_relay)
-         via config.yaml mcp_servers.loom sharing ~/.loom/sidecar and 127.0.0.1:7790.
+      2. Active tools (loom_query / loom_solidify / loom_health / loom_flywheel / loom_relay)
+         registered in-process with ctx.register_tool, sharing ~/.loom/sidecar and 127.0.0.1:7790.
+
+    No MCP server is configured; install() removes the mcp_servers.loom entry that earlier
+    versions wrote to config.yaml, which would otherwise expose every tool twice.
     """
 
     platform_id = "hermes"
     display_name = "Hermes Agent / Desktop"
     capabilities = frozenset({
+        CAP_NATIVE_PLUGIN,
         CAP_HOOKS,
         CAP_SIDECAR_HTTP,
         CAP_AUTO_INJECT,
@@ -82,15 +87,6 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
             "__init__.py": self._render_init_py(spec),
         }
         if portable:
-            import yaml
-
-            entry = self.build_mcp_entry(runtime, portable=True)
-            files["mcp_servers.example.yaml"] = yaml.safe_dump(
-                {"mcp_servers": {spec.mcp_server_name: entry}},
-                sort_keys=False,
-                allow_unicode=True,
-                default_flow_style=False,
-            )
             files["README.md"] = self._render_readme(spec)
         return files
 
@@ -117,16 +113,13 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
         written = self.write_bundle(target, files, dry_run=dry_run)
 
         cfg_yaml = hermes_home / "config.yaml"
-        if cfg_yaml.is_file():
-            entry = self.build_mcp_entry(runtime, portable=False)
-            if not dry_run:
-                self.merge_mcp_into_yaml_file(
-                    cfg_yaml, spec.mcp_server_name, entry, section_key="mcp_servers", backup=True
-                )
+        if cfg_yaml.is_file() and self._remove_legacy_mcp_entry(
+            cfg_yaml, spec.mcp_server_name, dry_run=dry_run
+        ):
             written.append(str(cfg_yaml))
             notes.append(
-                f"Registered mcp_servers.{spec.mcp_server_name} in {cfg_yaml.name} "
-                "(preserved sibling config; .bak-pre-loom backup kept)."
+                f"Removed legacy mcp_servers.{spec.mcp_server_name} from {cfg_yaml.name}; "
+                "the plugin registers the LOOM tools itself."
             )
         notes.append(
             "Updated loom-hooks with zero-side-effect register() and HTTP /solidify "
@@ -139,6 +132,65 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
             files_written=written,
             notes=notes,
         )
+
+    @staticmethod
+    def _legacy_mcp_entry(data: object, server_name: str) -> bool:
+        """Whether config data holds the LOOM stdio bridge entry written by earlier versions."""
+        servers = data.get("mcp_servers") if isinstance(data, dict) else None
+        entry = servers.get(server_name) if isinstance(servers, dict) else None
+        args = entry.get("args") if isinstance(entry, dict) else None
+        return any(str(a).replace("\\", "/").endswith("/.loom/sidecar/mcp_server.py") for a in args or [])
+
+    @classmethod
+    def _remove_legacy_mcp_entry(cls, config_path: Path, server_name: str, *, dry_run: bool = False) -> bool:
+        """Drop mcp_servers.<server_name>, keeping every other line (and comment) as it is."""
+        import yaml
+
+        raw = config_path.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw) if raw.strip() else {}
+        if not cls._legacy_mcp_entry(data, server_name):
+            return False
+        if dry_run:
+            return True
+        expected = dict(data)
+        siblings = {k: v for k, v in data["mcp_servers"].items() if k != server_name}
+        if siblings:
+            expected["mcp_servers"] = siblings
+        else:
+            del expected["mcp_servers"]
+
+        def block_end(lines: list[str], start: int) -> int:
+            indent = len(lines[start]) - len(lines[start].lstrip())
+            last = start
+            for i in range(start + 1, len(lines)):
+                text = lines[i].strip()
+                if not text or text.startswith("#"):
+                    continue
+                # A sequence may sit at the same indent as its key.
+                width = len(lines[i]) - len(lines[i].lstrip())
+                if width < indent or (width == indent and not text.startswith("- ")):
+                    break
+                last = i
+            return last + 1
+
+        lines = raw.splitlines(keepends=True)
+        start = next((i for i, ln in enumerate(lines) if ln.startswith("mcp_servers:")), None)
+        if start is not None and siblings:
+            stop = block_end(lines, start)
+            start = next(
+                (i for i in range(start + 1, stop) if lines[i].strip().startswith(f"{server_name}:")), None
+            )
+        if start is not None:
+            del lines[start:block_end(lines, start)]
+        updated = "".join(lines)
+        if (yaml.safe_load(updated) or {}) != expected:
+            # Unusual layout (flow style, anchors): rewrite the file rather than risk a bad edit.
+            updated = yaml.safe_dump(expected, sort_keys=False, allow_unicode=True, default_flow_style=False)
+        bak = config_path.with_suffix(config_path.suffix + ".bak-pre-loom-native")
+        if not bak.exists():
+            shutil.copy2(config_path, bak)
+        config_path.write_text(updated, encoding="utf-8")
+        return True
 
     def verify(self, spec: PluginSpec, runtime: RuntimeEnv) -> VerifyReport:
         hermes_home = self.detect_hermes_home(runtime)
@@ -168,10 +220,10 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
             try:
                 py_compile.compile(str(init_py), doraise=True)
                 src = init_py.read_text(encoding="utf-8")
-                if "def register(" in src and ("hook_client" in src or "/pre_llm_call" in src) and "/solidify" in src:
-                    checks.append("OK __init__.py (py_compile + hook_client)")
+                if "def register(" in src and ("hook_client" in src or "/pre_llm_call" in src) and "/solidify" in src and "ctx.register_tool(" in src:
+                    checks.append("OK __init__.py (py_compile + hook_client + native tools)")
                 else:
-                    errors.append("__init__.py missing expected register() or sidecar HTTP routes")
+                    errors.append("__init__.py missing expected register(), native tools or sidecar HTTP routes")
             except Exception as exc:
                 errors.append(f"Invalid Python in __init__.py: {exc}")
         else:
@@ -183,11 +235,12 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
                 import yaml
 
                 data = yaml.safe_load(cfg_yaml.read_text(encoding="utf-8")) or {}
-                srv = (data.get("mcp_servers") or {}).get(spec.mcp_server_name)
-                if isinstance(srv, dict) and srv.get("command"):
-                    checks.append(f"OK config.yaml mcp_servers.{spec.mcp_server_name}")
+                if self._legacy_mcp_entry(data, spec.mcp_server_name):
+                    errors.append(
+                        f"legacy mcp_servers.{spec.mcp_server_name} in config.yaml duplicates the plugin tools"
+                    )
                 else:
-                    errors.append(f"mcp_servers.{spec.mcp_server_name} not configured in config.yaml")
+                    checks.append("OK config.yaml (no duplicate MCP entry)")
             except Exception as exc:
                 errors.append(f"Invalid YAML in config.yaml: {exc}")
 
@@ -214,7 +267,9 @@ class HermesPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
             "    post_llm_call    -> lightweight YiCeNet flywheel reward signal\n"
             "    post_api_request -> accumulate per-session token usage\n"
             f"author: {spec.author}\n"
-            "hooks:\n"
+            "provides_tools:\n"
+            + "".join(f"  - {tool['name']}\n" for tool in spec.mcp_tools)
+            + "hooks:\n"
             "  - on_session_start\n"
             "  - pre_llm_call\n"
             "  - pre_tool_call\n"
@@ -299,6 +354,63 @@ def _sidecar_solidify(insight: str, domain: str = "toolkit", source: str = "loom
     except Exception as e:
         logger.warning("loom sidecar solidify failed: %s: %s", type(e).__name__, e)
         return False
+
+
+# ── Native tools ─────────────────────────────────────────────────────────────
+
+_bridge_mod: Any = None
+
+
+def _bridge():
+    """Shared tool schemas and dispatcher (~/.loom/sidecar/mcp_server.py), used in-process.
+
+    Importing it is side-effect free: no MCP server, subprocess or network is started.
+    """
+    global _bridge_mod
+    if _bridge_mod is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("loom_sidecar_tools", _SIDECAR_DIR / "mcp_server.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _bridge_mod = mod
+    return _bridge_mod
+
+
+def _make_tool_handler(name: str):
+    def handler(args: dict[str, Any] | None = None, session_id: str = "", **_: Any) -> str:
+        payload = dict(args or {{}})
+        if name == "loom_solidify":
+            payload.setdefault("source", "hermes")
+        elif name == "loom_relay":
+            payload.setdefault("host", "hermes")
+            if session_id:
+                payload.setdefault("session_id", session_id)
+        text, is_error = _bridge()._call_tool(name, payload)
+        return json.dumps({{"error": text}}, ensure_ascii=False) if is_error else text
+
+    return handler
+
+
+def _register_tools(ctx) -> int:
+    try:
+        tools = _bridge().TOOLS
+    except Exception as e:
+        logger.warning("loom-hooks: LOOM tools unavailable (%s: %s)", type(e).__name__, e)
+        return 0
+    for tool in tools:
+        parameters = json.loads(json.dumps(tool["inputSchema"]))
+        source = parameters.get("properties", {{}}).get("source")
+        if source:
+            source.update(description="Origin tag (default: hermes).", default="hermes")
+        ctx.register_tool(
+            name=tool["name"],
+            toolset="loom",
+            schema={{"name": tool["name"], "description": tool["description"], "parameters": parameters}},
+            handler=_make_tool_handler(tool["name"]),
+            description=tool["description"],
+        )
+    return len(tools)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -589,7 +701,7 @@ def on_session_finalize(**kw: Any) -> None:
 
 
 def register(ctx) -> None:
-    """Register all 10 lifecycle hooks with zero side effects (safe for plugins list/doctor)."""
+    """Register 10 lifecycle hooks and the LOOM tools; no network or process is started."""
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("pre_tool_call", pre_tool_call)
@@ -600,7 +712,8 @@ def register(ctx) -> None:
     ctx.register_hook("post_compaction", post_compaction)
     ctx.register_hook("on_session_end", on_session_end)
     ctx.register_hook("on_session_finalize", on_session_finalize)
-    logger.info("loom-hooks: registered 10 lifecycle hooks (sidecar mode)")
+    n_tools = _register_tools(ctx)
+    logger.info("loom-hooks: registered 10 lifecycle hooks and %d tools (sidecar mode)", n_tools)
 '''
 
     @staticmethod
@@ -608,8 +721,9 @@ def register(ctx) -> None:
         return (
             f"# {spec.display_name} — Hermes Agent Plugin (`loom-hooks`)\n\n"
             "Generated from `loom.plugins.HermesPluginAdapter`.\n"
-            f"Connects Hermes Agent's 7 native lifecycle hooks to the shared LOOM sidecar "
-            f"(`127.0.0.1:{spec.sidecar_port}`) with zero third-party dependencies in Hermes's runtime.\n\n"
+            f"Connects Hermes Agent to the shared LOOM sidecar (`127.0.0.1:{spec.sidecar_port}`) with "
+            "10 native lifecycle hooks and 5 native tools (`ctx.register_tool`). No MCP server is "
+            "configured, and Hermes's runtime needs no third-party packages.\n\n"
             "## Quick Install\n\n"
             "```powershell\n"
             "python -m loom.plugins install --platform hermes\n"

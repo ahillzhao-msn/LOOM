@@ -31,6 +31,9 @@ from loom.plugins import (
 )
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 def test_abstract_base_cannot_be_instantiated():
     with pytest.raises(TypeError):
         HostPluginAdapter()  # type: ignore[abstract]
@@ -110,7 +113,9 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     (tmp_path / ".claude").mkdir(parents=True)
     sidecar = tmp_path / ".loom" / "sidecar"
     sidecar.mkdir(parents=True)
-    (sidecar / "mcp_server.py").write_text("# stub\n", encoding="utf-8")
+    (sidecar / "mcp_server.py").write_text(
+        (REPO_ROOT / "integrations" / "sidecar" / "mcp_server.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
 
     desktop_dir = tmp_path / "AppData" / "Local" / "Claude-Data" / "claude_test"
     desktop_dir.mkdir(parents=True)
@@ -124,7 +129,13 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     hermes_plugins.mkdir(parents=True)
     (hermes_plugins / "__init__.py").write_text("# legacy\n", encoding="utf-8")
     hermes_cfg = hermes_home / "config.yaml"
-    hermes_cfg.write_text("# keep comment\nplugins:\n  enabled:\n    - loom-hooks\n", encoding="utf-8")
+    hermes_cfg.write_text(
+        "# keep comment\nplugins:\n  enabled:\n    - loom-hooks\n"
+        "mcp_servers:\n  loom:\n    command: python\n    args:\n"
+        "    - C:\\Users\\u\\.loom\\sidecar\\mcp_server.py\n    env:\n      PYTHONUTF8: '1'\n"
+        "  # keep sibling\n  other:\n    command: echo\n",
+        encoding="utf-8",
+    )
     dsh_profile = tmp_path / ".dsh" / "profiles" / "web"
     dsh_profile.mkdir(parents=True)
     dsh_legacy_hooks = tmp_path / ".dsh" / "plugins" / "loom" / "hooks"
@@ -159,13 +170,14 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "existing" in merged["mcpServers"]
     assert "loom" in merged["mcpServers"]
     assert desktop_cfg.with_suffix(".json.bak-pre-loom").exists()
-    # Verify Hermes backup, config.yaml MCP merge (comment preserved), and zero-side-effect register()
+    # Verify Hermes backup and removal of the legacy MCP entry (comments and siblings preserved)
     assert (hermes_plugins / "__init__.py.bak-pre-unified").exists()
-    assert hermes_cfg.with_suffix(".yaml.bak-pre-loom").exists()
+    assert hermes_cfg.with_suffix(".yaml.bak-pre-loom-native").exists()
     cfg_text = hermes_cfg.read_text(encoding="utf-8")
     assert "# keep comment" in cfg_text
-    assert "mcp_servers:" in cfg_text
-    assert "loom:" in cfg_text
+    assert "# keep sibling" in cfg_text
+    assert "  other:\n    command: echo\n" in cfg_text
+    assert "mcp_server.py" not in cfg_text and "  loom:" not in cfg_text
     # Verify DeepSeek Harness Cordis patch preserved sibling rows, migrated legacy bridge rows,
     # removed stale hooks/ dir, created backup, and is idempotent
     assert dsh_patch.with_suffix(".yml.bak-pre-loom").exists()
@@ -190,14 +202,34 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     spawned: list[bool] = []
     monkeypatch.setattr(hmod, "_ensure_sidecar_bg", lambda: spawned.append(True))
 
+    monkeypatch.setattr(hmod, "_SIDECAR_DIR", sidecar)
+    tools: dict[str, dict] = {}
+
     class _Ctx:
         def register_hook(self, name, fn):
             registered.append(name)
+
+        def register_tool(self, **kw):
+            tools[kw["name"]] = kw
 
     hmod.register(_Ctx())
     assert set(registered) == set(HermesPluginAdapter().hook_events())
     assert len(registered) == 10
     assert spawned == []  # register() must remain side-effect free
+    assert set(tools) == {t["name"] for t in spec.mcp_tools}
+    assert all(t["toolset"] == "loom" and t["schema"]["parameters"]["type"] == "object" for t in tools.values())
+
+    # Tools run in-process; relay calls carry the Hermes session and failures become {"error": ...}
+    calls: list[tuple[str, dict]] = []
+
+    def fake_call(name, args):
+        calls.append((name, args))
+        return ("boom", True) if name == "loom_query" else ("ok", False)
+
+    monkeypatch.setattr(hmod._bridge(), "_call_tool", fake_call)
+    assert tools["loom_relay"]["handler"]({"action": "peers"}, session_id="s1") == "ok"
+    assert calls[-1] == ("loom_relay", {"action": "peers", "host": "hermes", "session_id": "s1"})
+    assert json.loads(tools["loom_query"]["handler"]({"query": "q"})) == {"error": "boom"}
 
 
 def test_export_repo_bundles_are_portable(tmp_path: Path):
@@ -206,7 +238,7 @@ def test_export_repo_bundles_are_portable(tmp_path: Path):
     assert (tmp_path / ".claude-plugin" / "marketplace.json").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "__init__.py").is_file()
     assert (tmp_path / "integrations" / "hermes-plugin" / "plugin.yaml").is_file()
-    assert (tmp_path / "integrations" / "hermes-plugin" / "mcp_servers.example.yaml").is_file()
+    assert not (tmp_path / "integrations" / "hermes-plugin" / "mcp_servers.example.yaml").exists()
     assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "cordis.patch.example.yml").is_file()
     assert (tmp_path / "integrations" / "deepseek-harness-plugin" / "index.mjs").is_file()
     dsh_example = (tmp_path / "integrations" / "deepseek-harness-plugin" / "cordis.patch.example.yml").read_text(
