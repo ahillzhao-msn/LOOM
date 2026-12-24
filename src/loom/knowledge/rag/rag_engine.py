@@ -70,7 +70,7 @@ class RAGEngine:
         domain_context = None
         if domain and centroid_path.exists():
             try:
-                with open(centroid_path) as f:
+                with open(centroid_path, encoding="utf-8") as f:
                     centroids = json.load(f)
                 if domain in centroids:
                     domain_context = {
@@ -107,7 +107,7 @@ class RAGEngine:
             "user_id": user_id,
         }
         log_file = self._cfg.feedback_dir / f"{datetime.now(timezone.utc).strftime('%Y%m%d')}.jsonl"
-        with open(log_file, "a") as f:
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         return {"status": "ok", "query_id": query_id}
 
@@ -115,7 +115,7 @@ class RAGEngine:
         """累计反馈条目数。"""
         total = 0
         for f in self._cfg.feedback_dir.glob("*.jsonl"):
-            total += sum(1 for _ in f.open())
+            total += sum(1 for _ in f.open(encoding="utf-8"))
         return total
 
     # ── 领域 centroid ────────────────────────────────────
@@ -155,7 +155,7 @@ class RAGEngine:
             k: {"centroid": v, "count": self._vs.count_by_domain(k) or 0}
             for k, v in centroids.items()
         }
-        with open(centroid_path, "w") as f:
+        with open(centroid_path, "w", encoding="utf-8") as f:
             json.dump(centroid_data, f, ensure_ascii=False, indent=2)
 
         return {d: {"count": self._vs.count_by_domain(d)}
@@ -175,5 +175,5 @@ class RAGEngine:
             "answer": answer,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        with open(log_file, "a") as f:
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

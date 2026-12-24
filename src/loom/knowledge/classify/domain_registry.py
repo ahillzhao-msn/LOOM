@@ -135,7 +135,7 @@ class DomainRegistry(Registry):
         """從舊 centroids.json 導入。冪等。"""
         if not centroids_path.exists():
             return 0
-        with open(centroids_path) as f:
+        with open(centroids_path, encoding="utf-8") as f:
             centroids = json.load(f)
         registered = 0
         for name, info in centroids.items():
@@ -159,7 +159,7 @@ class DomainRegistry(Registry):
                     self._save()
             return
         try:
-            with open(rp) as f:
+            with open(rp, encoding="utf-8") as f:
                 data = json.load(f)
             for item in data.get("domains", []):
                 entity = Entity.from_dict(item)
@@ -178,6 +178,6 @@ class DomainRegistry(Registry):
             "registry_type": "domain",
             "domains": [e.to_dict() for e in self._entities.values()],
         }
-        with open(rp, "w") as f:
+        with open(rp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         self._dirty = False

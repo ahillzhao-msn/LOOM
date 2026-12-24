@@ -50,7 +50,7 @@ def _load_yaml(path: Path | None) -> dict[str, Any]:
         return {}
     try:
         import yaml
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f) or {}
     except Exception:
         return {}
@@ -100,7 +100,7 @@ class LoomSecrets:
             if ep:
                 p = Path(ep)
                 if p.exists():
-                    for line in p.read_text().splitlines():
+                    for line in p.read_text(encoding="utf-8").splitlines():
                         line = line.strip()
                         if line and not line.startswith("#") and "=" in line:
                             k, v = line.split("=", 1)

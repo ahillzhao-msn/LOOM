@@ -117,7 +117,7 @@ class _SubRegistry(Registry):
         if not self._save_path.exists():
             return
         try:
-            with open(self._save_path) as f:
+            with open(self._save_path, encoding="utf-8") as f:
                 data = json.load(f)
             for item in data.get("entries", []):
                 entity = Entity.from_dict(item)
@@ -135,7 +135,7 @@ class _SubRegistry(Registry):
             "name": self._name,
             "entries": [e.to_dict() for e in self._entities.values()],
         }
-        with open(self._save_path, "w") as f:
+        with open(self._save_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         self._dirty = False
 

@@ -48,7 +48,7 @@ class ContextSpace:
             self._buffer = []
             return
         try:
-            with open(self._buffer_path) as f:
+            with open(self._buffer_path, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
                     if line:
@@ -68,7 +68,7 @@ class ContextSpace:
         if len(self._buffer) > self._max_entries:
             self._buffer = self._buffer[-self._max_entries:]
         try:
-            with open(self._buffer_path, "w") as f:
+            with open(self._buffer_path, "w", encoding="utf-8") as f:
                 for entry in self._buffer:
                     f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except Exception:

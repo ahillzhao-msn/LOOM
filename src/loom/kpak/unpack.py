@@ -56,7 +56,7 @@ def unpack_kpak(kpak_path: str | Path) -> dict:
             zf.extractall(tmp)
 
         # 读取 manifest
-        with open(tmp / "manifest.json") as f:
+        with open(tmp / "manifest.json", encoding="utf-8") as f:
             manifest: dict = json.load(f)
 
         domain = manifest["domain"]
@@ -72,7 +72,7 @@ def unpack_kpak(kpak_path: str | Path) -> dict:
 
         # 读取知识单元
         units: list[dict] = []
-        with open(tmp / "knowledge_units.jsonl") as f:
+        with open(tmp / "knowledge_units.jsonl", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
@@ -110,7 +110,7 @@ def unpack_kpak(kpak_path: str | Path) -> dict:
                 # 加载已有 centroids
                 centroids_path = cfg.data_dir / cfg.centroids_filename
                 if centroids_path.exists():
-                    with open(centroids_path) as f:
+                    with open(centroids_path, encoding="utf-8") as f:
                         centroids = json.load(f)
                 else:
                     centroids = {}
@@ -134,7 +134,7 @@ def unpack_kpak(kpak_path: str | Path) -> dict:
 
                 # 写回
                 centroids_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(centroids_path, "w") as f:
+                with open(centroids_path, "w", encoding="utf-8") as f:
                     json.dump(centroids, f, ensure_ascii=False, indent=2)
                 merged_centroid = True
             except Exception:

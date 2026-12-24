@@ -555,7 +555,7 @@ class KbAuditor:
             },
             "summary": report.summary,
         }
-        with open(log_file, "a") as f:
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         logger.info(report.summary)
 

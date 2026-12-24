@@ -192,7 +192,7 @@ def main():
     log_dir = get_config().data_dir / "flywheel"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"centroid_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.json"
-    with open(log_path, "w") as f:
+    with open(log_path, "w", encoding="utf-8") as f:
         json.dump(log, f, indent=2)
     print(f"  Log saved: {log_path}")
 

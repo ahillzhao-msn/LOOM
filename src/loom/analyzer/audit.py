@@ -530,7 +530,7 @@ class AuditEngine:
             ],
             "summary": report.summary,
         }
-        with open(log_file, "a") as f:
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def _load_recent_audits(self, limit: int = 10) -> list[dict]:
@@ -540,7 +540,7 @@ class AuditEngine:
         records = []
         for f in sorted(log_dir.glob("audit_*.jsonl"), reverse=True):
             try:
-                with open(f) as fh:
+                with open(f, encoding="utf-8") as fh:
                     for line in fh:
                         line = line.strip()
                         if line:

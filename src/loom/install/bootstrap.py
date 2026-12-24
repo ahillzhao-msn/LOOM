@@ -175,7 +175,7 @@ def detect_llama_server() -> dict:
             hermes_home = os.getenv("HERMES_HOME", str(Path.home() / ".hermes"))
             config_path = Path(hermes_home) / "config.yaml"
             if config_path.exists():
-                data = yaml.safe_load(config_path.read_text()) or {}
+                data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
                 providers = data.get("providers", {})
                 llamacpp = providers.get("llamacpp", {})
                 base_url = llamacpp.get("base_url", "")
@@ -203,7 +203,7 @@ def detect_hermes_providers() -> dict:
         hermes_home = os.getenv("HERMES_HOME", str(Path.home() / ".hermes"))
         config_path = Path(hermes_home) / "config.yaml"
         if config_path.exists():
-            data = yaml.safe_load(config_path.read_text()) or {}
+            data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
             prov_cfg = data.get("providers", {})
             for name, cfg in prov_cfg.items():
                 if isinstance(cfg, dict):
@@ -581,7 +581,7 @@ except Exception as e:
 """
     try:
         script_path.parent.mkdir(parents=True, exist_ok=True)
-        script_path.write_text(script_content)
+        script_path.write_text(script_content, encoding="utf-8")
         script_path.chmod(0o755)
         print(f"  ✓ Pulse script: {script_path}")
     except Exception as e:
@@ -792,11 +792,11 @@ def bootstrap(auto: bool = False, hermes: bool = False,
             print("  · Skipped (existing config preserved)")
         else:
             config_path.parent.mkdir(parents=True, exist_ok=True)
-            config_path.write_text(config_content)
+            config_path.write_text(config_content, encoding="utf-8")
             print(f"  ✓ {config_path}")
     elif auto or not config_path.exists():
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(config_content)
+        config_path.write_text(config_content, encoding="utf-8")
         print(f"  ✓ {config_path}")
     print()
 
