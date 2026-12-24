@@ -176,6 +176,15 @@ class PluginSpec:
         return None
 
 
+    def load_icon_png(self, repo_root: Path | None = None) -> bytes | None:
+        """Load the PNG rendering of the logo, for hosts that do not accept SVG."""
+        for root in (repo_root, Path(__file__).resolve().parents[3]):
+            path = root / "integrations" / "claude-desktop" / "icon.png" if root else None
+            if path is not None and path.is_file():
+                return path.read_bytes()
+        return None
+
+
 @dataclass
 class InstallReport:
     platform: str

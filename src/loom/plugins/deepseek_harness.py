@@ -11,12 +11,14 @@ Python hook subprocesses or stdio MCP bridges:
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from loom._winflags import NO_WINDOW
 from loom.plugins.base import (
     CAP_AUTO_INJECT,
     CAP_HOOKS,
@@ -36,6 +38,7 @@ from loom.plugins.base import (
     VerifyReport,
 )
 
+BUNDLE_PACKAGE = "loom-dsh-plugin"
 _LEGACY_BRIDGE_IDS = frozenset({"mcp-loom", "hooks-loom"})
 
 
@@ -107,6 +110,76 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             }
         ]
 
+    def _bundle_files(self, spec: PluginSpec, runtime: RuntimeEnv) -> dict[str, str]:
+        """Package files that make the plugin a DSH bundle, which DSH lists on its Plugins page."""
+        import yaml
+
+        svg = spec.load_logo_svg(runtime.repo_root)
+        package: dict[str, Any] = {
+            "name": BUNDLE_PACKAGE,
+            "version": spec.version,
+            "description": spec.description,
+            "license": spec.license,
+            "repository": spec.repository,
+            "type": "module",
+            "main": "index.mjs",
+            "exports": {
+                ".": "./index.mjs",
+                "./package.json": "./package.json",
+                "./cordis.patch.yml": "./cordis.patch.yml",
+                "./locale/*.json": "./locale/*.json",
+            },
+            "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+        }
+        if svg:
+            package["icon"] = "./icon.svg"
+        rows = [{**row, "name": BUNDLE_PACKAGE} for row in self._build_patch_rows(spec)]
+        zh = "通过本机 LOOM 后台进程提供语义检索、知识沉淀和跨会话消息，并在每轮对话开始时自动注入相关知识。"
+        files = {
+            "package.json": json.dumps(package, indent=2, ensure_ascii=False) + "\n",
+            "cordis.patch.yml": yaml.safe_dump([{"insert": rows}], sort_keys=False, allow_unicode=True),
+        }
+        for lang, title, text in (("en", spec.display_name, spec.description), ("zh", "LOOM 本地知识库", zh)):
+            meta = {"meta": {"title": title, "description": text}}
+            files[f"locale/{lang}.json"] = json.dumps(meta, indent=2, ensure_ascii=False) + "\n"
+        if svg:
+            files["icon.svg"] = svg
+        return files
+
+    @staticmethod
+    def _find_dsh_cli() -> str | None:
+        found = shutil.which("dsh")
+        if found:
+            return found
+        local = os.environ.get("LOCALAPPDATA", "")
+        cli = Path(local, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd")
+        return str(cli) if local and cli.is_file() else None
+
+    @staticmethod
+    def _bundle_selected(profile_dir: Path) -> bool:
+        try:
+            manifest = json.loads((profile_dir / "package.json").read_text(encoding="utf-8"))
+            return (
+                BUNDLE_PACKAGE in manifest["dependencies"]
+                and BUNDLE_PACKAGE in manifest["dsh"]["profile"]["bundles"]
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def _install_bundle(self, cli: str, dsh_home: Path, profile_dir: Path, plugin_dir: Path) -> str | None:
+        """Install the bundle with DSH's own package command. Returns an error text, or None."""
+        try:
+            run = subprocess.run(
+                [cli, "plugin", "--profile", profile_dir.name, "add", str(plugin_dir)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+                env={**os.environ, "DSH_HOME": str(dsh_home)}, cwd=str(dsh_home), creationflags=NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return str(exc)
+        if run.returncode == 0 and self._bundle_selected(profile_dir):
+            return None
+        return (run.stderr or run.stdout).strip()[-300:] or f"exit code {run.returncode}"
+
     @staticmethod
     def _merge_cordis_patch(
         patch_path: Path,
@@ -114,7 +187,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         *,
         backup: bool = True,
     ) -> None:
-        """Idempotently merge native LOOM Cordis row while migrating away legacy bridge rows."""
+        """Idempotently merge native LOOM Cordis row (or, without rows, remove it) while migrating away legacy bridge rows."""
         import yaml
 
         patch_path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +201,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         if not isinstance(data, list):
             data = []
 
-        managed_ids = {r["id"] for r in rows} | set(_LEGACY_BRIDGE_IDS)
+        managed_ids = {"loom", *(r["id"] for r in rows), *_LEGACY_BRIDGE_IDS}
         cleaned_entries: list[Any] = []
         for entry in data:
             if isinstance(entry, dict) and isinstance(entry.get("insert"), list):
@@ -144,7 +217,8 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             else:
                 cleaned_entries.append(entry)
 
-        cleaned_entries.append({"insert": rows})
+        if rows:
+            cleaned_entries.append({"insert": rows})
         header = (
             "# Cordis profile patch layer (native LOOM plugin: id=loom).\n"
             "# Preserves all non-LOOM entries; live-reloaded when patchReload: live.\n"
@@ -680,6 +754,7 @@ export function apply(ctx, config = {{}}) {{
         )
         return {
             "index.mjs": self._render_cordis_plugin_mjs(spec),
+            **self._bundle_files(spec, runtime),
             f"skills/{spec.skill_name}/SKILL.md": spec.render_skill_markdown(),
             "cordis.patch.example.yml": patch_yaml,
             "README.md": self._render_readme(spec),
@@ -701,7 +776,8 @@ export function apply(ctx, config = {{}}) {{
         skill_dir = dsh_home / "skills" / spec.skill_name
         bundle = self.render_bundle(spec, runtime, portable=False)
 
-        written = self.write_bundle(plugin_dir, {"index.mjs": bundle["index.mjs"]}, dry_run=dry_run)
+        files = {"index.mjs": bundle["index.mjs"], **self._bundle_files(spec, runtime)}
+        written = self.write_bundle(plugin_dir, files, dry_run=dry_run)
         legacy_hooks_dir = plugin_dir / "hooks"
         if not dry_run and legacy_hooks_dir.is_dir():
             shutil.rmtree(legacy_hooks_dir, ignore_errors=True)
@@ -715,8 +791,19 @@ export function apply(ctx, config = {{}}) {{
         patch_files = self._profile_patch_files(dsh_home)
         patch_rows = self._build_patch_rows(spec)
         notes: list[str] = []
+        cli = self._find_dsh_cli()
         for pf in patch_files:
             written.append(str(pf))
+            if not dry_run and (cli or self._bundle_selected(pf.parent)):
+                # DSH mounts both a loose row and a bundle, so the row goes before the bundle comes.
+                self._merge_cordis_patch(pf, [], backup=True)
+                error = None
+                if not self._bundle_selected(pf.parent):
+                    error = self._install_bundle(str(cli), dsh_home, pf.parent, plugin_dir)
+                if error is None:
+                    notes.append(f"Installed bundle {BUNDLE_PACKAGE} in profile {pf.parent.name} (Plugins page).")
+                    continue
+                notes.append(f"Bundle install failed in profile {pf.parent.name}, using a loose row: {error}")
             if not dry_run:
                 self._merge_cordis_patch(pf, patch_rows, backup=True)
             notes.append(f"Mounted native Cordis plugin id={spec.name} in {pf.parent.name}/cordis.patch.yml.")
@@ -784,7 +871,12 @@ export function apply(ctx, config = {{}}) {{
                     if isinstance(item, dict)
                 ]
                 by_id = {e.get("id"): e for e in entries}
-                if spec.name in by_id and str(by_id[spec.name].get("name", "")).endswith("plugins/loom/index.mjs"):
+                if self._bundle_selected(pf.parent):
+                    if spec.name in by_id:
+                        errors.append(f"{pf} mounts LOOM a second time next to the bundle; run install again")
+                    else:
+                        checks.append(f"OK profile {pf.parent.name} (bundle {BUNDLE_PACKAGE})")
+                elif spec.name in by_id and str(by_id[spec.name].get("name", "")).endswith("plugins/loom/index.mjs"):
                     checks.append(f"OK {pf.parent.name}/cordis.patch.yml (native plugin id={spec.name})")
                 else:
                     errors.append(f"{pf} missing native Cordis plugin row id={spec.name}")

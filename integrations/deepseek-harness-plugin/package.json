@@ -1,0 +1,21 @@
+{
+  "name": "loom-dsh-plugin",
+  "version": "1.0.0",
+  "description": "Local semantic RAG and knowledge flywheel via the single-instance LOOM sidecar (ONNX multilingual-e5-small + ChromaDB), saving cloud tokens on SAP, IID, GIS, and local project queries.",
+  "license": "MIT",
+  "repository": "https://github.com/ahillzhao-msn/LOOM",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "icon": "./icon.svg"
+}

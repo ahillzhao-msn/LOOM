@@ -1,0 +1,9 @@
+- insert:
+  - id: loom
+    name: loom-dsh-plugin
+    config:
+      sidecarPort: 7790
+      enableAutoRag: true
+      enableIdleWakeup: true
+      ragBudgetMs: 800
+      relayWaitSec: 20

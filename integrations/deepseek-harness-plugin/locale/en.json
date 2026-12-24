@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LOOM Local RAG",
+    "description": "Local semantic RAG and knowledge flywheel via the single-instance LOOM sidecar (ONNX multilingual-e5-small + ChromaDB), saving cloud tokens on SAP, IID, GIS, and local project queries."
+  }
+}
