@@ -9,6 +9,7 @@ import hashlib
 import uuid
 from typing import Any
 
+from loom import _msvc
 from loom.config import get_config
 from loom.knowledge.rag.embedding import embed_query, embed_texts
 
@@ -38,6 +39,10 @@ class VectorStore:
         self._collection = self._client.get_or_create_collection(
             name=cfg.chroma_collection
         )
+        # Chroma's default space is squared L2, which is 2 * (1 - cosine) for the
+        # normalised vectors LOOM stores; in the cosine space it is 1 - cosine.
+        hnsw = self._collection.configuration.get("hnsw") or {}
+        self._distance_scale = 0.5 if hnsw.get("space", "l2") == "l2" else 1.0
         self._dim = cfg.embedding_dim
         self._config = cfg
 
@@ -49,6 +54,7 @@ class VectorStore:
         if ids is None:
             ids = [str(uuid.uuid4()) for _ in texts]
         embeddings = embed_texts(texts)
+        _msvc.require()
         self._collection.add(
             ids=ids,
             embeddings=embeddings,
@@ -66,7 +72,7 @@ class VectorStore:
     def search(self, query: str, top_k: int | None = None,
                where: dict[str, Any] | None = None,
                embedding: list[float] | None = None) -> list[dict]:
-        """语义搜索。返回排序后的结果列表。
+        """语义搜索。返回排序后的结果列表。``score`` is the cosine similarity.
 
         Results are unique by content (best score kept). When copies of the
         same text crowd out the first window, wider windows are scanned until
@@ -115,8 +121,7 @@ class VectorStore:
                 break
         return out
 
-    @staticmethod
-    def _unique(ids, documents, metadatas, distances, top_k: int) -> list[dict]:
+    def _unique(self, ids, documents, metadatas, distances, top_k: int) -> list[dict]:
         """First (closest) hit per content hash, at most top_k."""
         out: list[dict] = []
         seen: set[bytes] = set()
@@ -128,7 +133,8 @@ class VectorStore:
                 continue
             seen.add(digest)
             out.append({"id": doc_id, "content": content,
-                        "metadata": metadata or {}, "score": 1.0 - distance})
+                        "metadata": metadata or {},
+                        "score": 1.0 - distance * self._distance_scale})
             if len(out) == top_k:
                 break
         return out

@@ -118,7 +118,7 @@ def _yicenet_feedback(session_id: str, response_chars: int,
 
     try:
         os.makedirs(os.path.dirname(_YICENET_BUFFER), exist_ok=True)
-        with open(_YICENET_BUFFER, "a") as f:
+        with open(_YICENET_BUFFER, "a", encoding="utf-8") as f:
             f.write(json.dumps(sample) + "\n")
     except Exception as e:
         logger.debug("yicenet_feedback write failed: %s", e)

@@ -38,7 +38,7 @@ class EventChecker:
     def _load_state(self) -> dict[str, Any]:
         if self._state_path.exists():
             try:
-                return json.loads(self._state_path.read_text())
+                return json.loads(self._state_path.read_text(encoding="utf-8"))
             except Exception:
                 pass
         return {"version": 2, "packed_domains": {}, "rebalanced_domains": {},
@@ -46,7 +46,7 @@ class EventChecker:
 
     def _save_state(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        self._state_path.write_text(json.dumps(self._state, indent=2, ensure_ascii=False))
+        self._state_path.write_text(json.dumps(self._state, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # ── 公开接口 ──────────────────────────────────────
 
@@ -119,7 +119,7 @@ class EventChecker:
             return None
 
         try:
-            centroids = json.loads(centroids_path.read_text())
+            centroids = json.loads(centroids_path.read_text(encoding="utf-8"))
             if domain not in centroids or "centroid" not in centroids[domain]:
                 return None
 

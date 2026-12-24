@@ -265,7 +265,7 @@ def _load_cluster_centroids() -> list[np.ndarray]:
     mapping: dict[str, int] = {}  # UUID → integer ID
 
     try:
-        cmap = json.loads(path.read_text())
+        cmap = json.loads(path.read_text(encoding="utf-8"))
         clusters = cmap.get("clusters", {})
         for cid_str, info in clusters.items():
             cid = int(cid_str)

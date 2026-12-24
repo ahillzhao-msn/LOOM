@@ -132,7 +132,7 @@ def _save_registry() -> None:
             "version": 1,
             "tasks": [t.to_dict() for t in _TASK_REGISTRY.values()],
         }
-        with open(rp, "w") as f:
+        with open(rp, "w", encoding="utf-8") as f:
             yaml.dump(data, f, default_flow_style=False, allow_unicode=True)
     except Exception:
         pass  # 非關鍵操作，失敗不影響運行
@@ -146,7 +146,7 @@ def _load_registry() -> None:
         return
     try:
         import yaml
-        with open(rp) as f:
+        with open(rp, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         if data and "tasks" in data:
             for t in data["tasks"]:
@@ -249,7 +249,7 @@ def status() -> dict:
     """返回脈動狀態（委託 cron jobs.json）。"""
     try:
         data = json.loads(
-            (get_config().data_dir / "cron_jobs.json").read_text()
+            (get_config().data_dir / "cron_jobs.json").read_text(encoding="utf-8")
         )
         jobs = []
         for j in data.get("jobs", []):

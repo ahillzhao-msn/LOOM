@@ -35,7 +35,7 @@ def load_labels() -> list[dict]:
     lp = _labels_path()
     labels = []
     if lp.exists():
-        with open(lp) as f:
+        with open(lp, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
@@ -50,7 +50,7 @@ def load_centroids() -> dict[str, dict]:
     """Load centroids.json, returning entries with centroid vectors."""
     cp = _centroids_path()
     if cp.exists():
-        with open(cp) as f:
+        with open(cp, encoding="utf-8") as f:
             data = json.load(f)
         return {k: v for k, v in data.items() if "centroid" in v}
     return {}
@@ -88,7 +88,7 @@ def build_centroids() -> dict[str, dict]:
     centroids = build_centroids_from_labels()
     cp = _centroids_path()
     cp.parent.mkdir(parents=True, exist_ok=True)
-    with open(cp, "w") as f:
+    with open(cp, "w", encoding="utf-8") as f:
         json.dump(centroids, f, ensure_ascii=False, indent=2)
     return centroids
 
@@ -188,7 +188,7 @@ def _record(text: str, result: dict[str, Any]) -> None:
         }
         path = _labels_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a") as f:
+        with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass

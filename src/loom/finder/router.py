@@ -305,7 +305,7 @@ class Router:
         cp = self._cfg.config_path
         if cp.exists():
             try:
-                with open(cp) as f:
+                with open(cp, encoding="utf-8") as f:
                     cfg = yaml.safe_load(f)
                 for m in (cfg.get("models", []) if isinstance(cfg, dict) else []):
                     name = m.get("name", m.get("model", ""))
@@ -403,7 +403,7 @@ class Router:
         cp = self._cfg.config_path
         if cp.exists():
             try:
-                with open(cp) as f:
+                with open(cp, encoding="utf-8") as f:
                     cfg = yaml.safe_load(f)
                 for m in (cfg.get("models", []) if isinstance(cfg, dict) else []):
                     workers.append(WorkerCandidate(

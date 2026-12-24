@@ -24,6 +24,11 @@
 - DeepSeek Harness native plugin: align with DSH 0.3 — use the `agent/created` event (the old `agent/session-start` no longer exists), attach relay watchers to already-live agents after reload, and send RAG context as a `kind: "loom", form: "notice"` user-message source instead of the obsolete `kind: "plugin"` shape that crashed DSH on injection. The plugin also registers its bundled `loom-rag` skill at runtime.
 - `VectorStore.count_by_domain()`, `get_all()` and `get_by_domain()` no longer fail with `too many SQL variables` on large collections (reads are paged).
 - Recall failures are logged as warnings instead of being silently ignored.
+- Search scores are now the cosine similarity they were documented to be. On collections with Chroma's default L2 space they were `2 * cosine - 1`, so `min_score` 0.76 and `knowledge_min_score` 0.82 dropped relevant knowledge (cosine 0.88 was reported as 0.75). Existing data needs no migration; thresholds tuned against the old values should become `(old + 1) / 2`.
+- Windows: the first knowledge write no longer kills the process on PCs whose System32 `msvcp140.dll` is older than 14.40. The `msvc-runtime` package is now a Windows dependency and is loaded first; without it, writes raise a readable error.
+- The sidecar starts without YiCeNet, which is optional. Previously warm-up failed and every request was answered with `warming`.
+- All LOOM text files are read and written as UTF-8 instead of the Windows locale encoding (`flywheel audit` failed with a `gbk` codec error).
+- `python -m loom.plugins install --dry-run` no longer overwrites the scripts in `~/.loom/sidecar`.
 
 ## v4.1.0 (2026-06-01) — Archive: KAFED Legacy Cleanup
 

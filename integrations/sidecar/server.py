@@ -108,8 +108,13 @@ def warm() -> None:
             STATE["entries"] = vs._collection.count()
         except Exception:
             STATE["entries"] = None
-        from yicenet.engine_provider import EngineProvider
-        _attend = EngineProvider.get_engine().attend
+        # YiCeNet is optional: without it LOOM still serves recall, only no hexagram attendance.
+        try:
+            from yicenet.engine_provider import EngineProvider
+            _attend = EngineProvider.get_engine().attend
+        except Exception as e:  # noqa: BLE001
+            _attend = None
+            log(f"YiCeNet unavailable, continuing without it: {type(e).__name__}: {e}")
         # Touch the HNSW segments with varied queries so the first real turn is not a cold page-in.
         for q in ("warmup", "SAP PM 维护工单", "继续", "review the code in this repository",
                   "为什么系统变慢", "你好"):
@@ -238,7 +243,7 @@ def pre_llm_call(p: dict) -> dict:
         turns = [s for s in (p.get("user_turns") or []) if isinstance(s, str)]
         try:
             import numpy as np
-            if sid:
+            if sid and _attend is not None:
                 # history already holds the current message iff its last user turn matches
                 cur_in = bool(turns) and turns[-1][:50] == msg[:50]
                 turn_id = len(turns) - 1 if cur_in else len(turns)
@@ -637,8 +642,8 @@ def main() -> None:
     except OSError:
         log("port busy — another sidecar owns it, exiting")
         sys.exit(0)
-    (HOME / "port").write_text(str(srv.server_address[1]))
-    (HOME / "pid").write_text(str(os.getpid()))
+    (HOME / "port").write_text(str(srv.server_address[1]), encoding="utf-8")
+    (HOME / "pid").write_text(str(os.getpid()), encoding="utf-8")
     log(f"sidecar pid={os.getpid()} port={srv.server_address[1]} py={sys.version.split()[0]}")
     threading.Thread(target=warm, daemon=True, name="warm").start()
     threading.Thread(target=_idle_watchdog, daemon=True, name="idle").start()

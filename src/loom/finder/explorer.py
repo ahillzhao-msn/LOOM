@@ -309,7 +309,7 @@ class Explorer:
             path = self._cache_path
             if path.exists():
                 try:
-                    data = json.loads(path.read_text())
+                    data = json.loads(path.read_text(encoding="utf-8"))
                     self._cache = data.get("pricing", {})
                     self._defaults = data.get("defaults", {})
                     self._timestamp = data.get("updated_at", 0.0)
@@ -327,7 +327,7 @@ class Explorer:
                 "updated_at": time.time(),
                 "source": "loom-explorer",
             }
-            path.write_text(json.dumps(data, indent=2))
+            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
         # ── 價格查詢 ──
 
@@ -519,7 +519,7 @@ class Explorer:
         for c in candidates:
             if c.exists():
                 try:
-                    return yaml.safe_load(c.read_text()) or {}
+                    return yaml.safe_load(c.read_text(encoding="utf-8")) or {}
                 except Exception:
                     continue
         return {}
