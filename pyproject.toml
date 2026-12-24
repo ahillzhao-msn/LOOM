@@ -31,6 +31,10 @@ dependencies = [
     "tokenizers>=0.20",
     "chromadb>=1.5",
     "numpy>=1.24",
+    # msvcp140.dll 14.40+ for chromadb/onnxruntime; see src/loom/_msvc.py.
+    # Two lines because no single release has wheels for every supported Python.
+    "msvc-runtime>=14.42; sys_platform == 'win32' and platform_machine == 'AMD64' and python_version >= '3.12'",
+    "msvc-runtime==14.42.34433; sys_platform == 'win32' and platform_machine == 'AMD64' and python_version < '3.12'",
 ]
 
 [project.optional-dependencies]

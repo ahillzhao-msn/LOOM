@@ -19,6 +19,9 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("TQDM_DISABLE", "1")
 
+# Must stay first: preloads msvcp140.dll before any native extension (Windows).
+from loom import _msvc  # noqa: F401
+
 # ── 公開 API ──
 from loom.recommend import recommend, Recommendation
 from loom.analyzer.solidifier import solidify, session_end_audit

@@ -9,6 +9,7 @@ import hashlib
 import uuid
 from typing import Any
 
+from loom import _msvc
 from loom.config import get_config
 from loom.knowledge.rag.embedding import embed_query, embed_texts
 
@@ -49,6 +50,7 @@ class VectorStore:
         if ids is None:
             ids = [str(uuid.uuid4()) for _ in texts]
         embeddings = embed_texts(texts)
+        _msvc.require()
         self._collection.add(
             ids=ids,
             embeddings=embeddings,
