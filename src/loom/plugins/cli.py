@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "install":
         runtime = RuntimeEnv(python_exe=args.python)
-        synced = HostPluginAdapter.sync_sidecar_scripts(runtime)
+        synced = HostPluginAdapter.sync_sidecar_scripts(runtime, dry_run=args.dry_run)
         reports = []
         for adapter in _select_adapters(args.platform):
             rep = adapter.install(spec, runtime, dry_run=args.dry_run)

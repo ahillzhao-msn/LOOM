@@ -422,18 +422,20 @@ class HostPluginAdapter(ABC):
         return root.attrib.get("viewBox", "")
 
     @staticmethod
-    def sync_sidecar_scripts(runtime: RuntimeEnv) -> list[str]:
+    def sync_sidecar_scripts(runtime: RuntimeEnv, *, dry_run: bool = False) -> list[str]:
         """Ensure ~/.loom/sidecar/{server.py,mcp_server.py,relay.py,hook_client.py} are up to date."""
         repo_root = runtime.repo_root or Path(__file__).resolve().parents[3]
         src_dir = repo_root / "integrations" / "sidecar"
         copied: list[str] = []
         if not src_dir.is_dir():
             return copied
-        runtime.sidecar_dir.mkdir(parents=True, exist_ok=True)
+        if not dry_run:
+            runtime.sidecar_dir.mkdir(parents=True, exist_ok=True)
         for name in ("server.py", "mcp_server.py", "relay.py", "hook_client.py"):
             src = src_dir / name
             dst = runtime.sidecar_dir / name
             if src.is_file() and (not dst.exists() or src.read_text(encoding="utf-8") != dst.read_text(encoding="utf-8")):
-                shutil.copy2(src, dst)
+                if not dry_run:
+                    shutil.copy2(src, dst)
                 copied.append(str(dst))
         return copied
