@@ -10,6 +10,12 @@ description: >
     post_llm_call    -> lightweight YiCeNet flywheel reward signal
     post_api_request -> accumulate per-session token usage
 author: LOOM Contributors
+provides_tools:
+  - loom_query
+  - loom_solidify
+  - loom_health
+  - loom_flywheel
+  - loom_relay
 hooks:
   - on_session_start
   - pre_llm_call

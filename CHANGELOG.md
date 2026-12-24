@@ -18,6 +18,7 @@
 - OpenTelemetry packages are constrained to one release family (`constraints.txt`, `[tool.uv]`).
 - Sidecar HTTP server (`integrations/sidecar/server.py`) extended with `POST /query`, `POST /solidify`, `POST /flywheel` (`status`, `audit`, `rebuild_centroids`, `trigger`), and enriched `GET /health` metadata (`entries`, `model`, `endpoints`) behind a single-instance lock.
 - Added zero-dependency stdlib MCP stdio bridge (`integrations/sidecar/mcp_server.py`) and unified 4-host plugin system (`loom.plugins`: `PluginSpec` + `McpStdioMixin` + `HostPluginAdapter` ABC with `AntigravityPluginAdapter`, `ClaudeCodePluginAdapter`, `ClaudeDesktopPluginAdapter`, and `HermesPluginAdapter` subclasses, plus `python -m loom.plugins` CLI).
+- The Hermes plugin registers the five LOOM tools itself with `ctx.register_tool` instead of through an MCP server. `install` removes the `mcp_servers.loom` entry that earlier versions wrote to Hermes's `config.yaml` (other entries and comments are kept), and `verify` reports it as an error.
 
 ### Fixes
 

@@ -69,6 +69,63 @@ def _sidecar_solidify(insight: str, domain: str = "toolkit", source: str = "loom
         return False
 
 
+# ── Native tools ─────────────────────────────────────────────────────────────
+
+_bridge_mod: Any = None
+
+
+def _bridge():
+    """Shared tool schemas and dispatcher (~/.loom/sidecar/mcp_server.py), used in-process.
+
+    Importing it is side-effect free: no MCP server, subprocess or network is started.
+    """
+    global _bridge_mod
+    if _bridge_mod is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("loom_sidecar_tools", _SIDECAR_DIR / "mcp_server.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _bridge_mod = mod
+    return _bridge_mod
+
+
+def _make_tool_handler(name: str):
+    def handler(args: dict[str, Any] | None = None, session_id: str = "", **_: Any) -> str:
+        payload = dict(args or {})
+        if name == "loom_solidify":
+            payload.setdefault("source", "hermes")
+        elif name == "loom_relay":
+            payload.setdefault("host", "hermes")
+            if session_id:
+                payload.setdefault("session_id", session_id)
+        text, is_error = _bridge()._call_tool(name, payload)
+        return json.dumps({"error": text}, ensure_ascii=False) if is_error else text
+
+    return handler
+
+
+def _register_tools(ctx) -> int:
+    try:
+        tools = _bridge().TOOLS
+    except Exception as e:
+        logger.warning("loom-hooks: LOOM tools unavailable (%s: %s)", type(e).__name__, e)
+        return 0
+    for tool in tools:
+        parameters = json.loads(json.dumps(tool["inputSchema"]))
+        source = parameters.get("properties", {}).get("source")
+        if source:
+            source.update(description="Origin tag (default: hermes).", default="hermes")
+        ctx.register_tool(
+            name=tool["name"],
+            toolset="loom",
+            schema={"name": tool["name"], "description": tool["description"], "parameters": parameters},
+            handler=_make_tool_handler(tool["name"]),
+            description=tool["description"],
+        )
+    return len(tools)
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -357,7 +414,7 @@ def on_session_finalize(**kw: Any) -> None:
 
 
 def register(ctx) -> None:
-    """Register all 10 lifecycle hooks with zero side effects (safe for plugins list/doctor)."""
+    """Register 10 lifecycle hooks and the LOOM tools; no network or process is started."""
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("pre_tool_call", pre_tool_call)
@@ -368,4 +425,5 @@ def register(ctx) -> None:
     ctx.register_hook("post_compaction", post_compaction)
     ctx.register_hook("on_session_end", on_session_end)
     ctx.register_hook("on_session_finalize", on_session_finalize)
-    logger.info("loom-hooks: registered 10 lifecycle hooks (sidecar mode)")
+    n_tools = _register_tools(ctx)
+    logger.info("loom-hooks: registered 10 lifecycle hooks and %d tools (sidecar mode)", n_tools)

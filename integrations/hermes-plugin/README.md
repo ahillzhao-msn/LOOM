@@ -1,7 +1,7 @@
 # LOOM Local RAG — Hermes Agent Plugin (`loom-hooks`)
 
 Generated from `loom.plugins.HermesPluginAdapter`.
-Connects Hermes Agent's 7 native lifecycle hooks to the shared LOOM sidecar (`127.0.0.1:7790`) with zero third-party dependencies in Hermes's runtime.
+Connects Hermes Agent to the shared LOOM sidecar (`127.0.0.1:7790`) with 10 native lifecycle hooks and 5 native tools (`ctx.register_tool`). No MCP server is configured, and Hermes's runtime needs no third-party packages.
 
 ## Quick Install
 
