@@ -29,6 +29,7 @@
 - The sidecar starts without YiCeNet, which is optional. Previously warm-up failed and every request was answered with `warming`.
 - All LOOM text files are read and written as UTF-8 instead of the Windows locale encoding (`flywheel audit` failed with a `gbk` codec error).
 - `python -m loom.plugins install --dry-run` no longer overwrites the scripts in `~/.loom/sidecar`.
+- The Claude Desktop installer finds the config of the Microsoft Store (MSIX) build, which is redirected to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`. It previously reported `claude_desktop_config.json not found`.
 
 ## v4.1.0 (2026-06-01) — Archive: KAFED Legacy Cleanup
 

@@ -21,6 +21,7 @@ class ClaudeDesktopPluginAdapter(McpStdioMixin, HostPluginAdapter):
     """Connects Claude Desktop to the shared LOOM sidecar via claude_desktop_config.json.
 
     Auto-detects Windows MSIX (LocalAppData/Claude-Data/claude_*/claude_desktop_config.json),
+    the Store package's redirected AppData (LocalAppData/Packages/Claude_*/LocalCache/Roaming/Claude),
     Windows classic (AppData/Claude/claude_desktop_config.json), and macOS standard paths.
     Also renders a portable Desktop Extension (.mcpb) manifest.json template.
     """
@@ -38,12 +39,16 @@ class ClaudeDesktopPluginAdapter(McpStdioMixin, HostPluginAdapter):
                 cfg = child / "claude_desktop_config.json"
                 if cfg.is_file():
                     return cfg
-        # 2. Classic Windows %APPDATA%\Claude\claude_desktop_config.json
+        # 2. Windows MSIX redirected %APPDATA%; before the classic folder, which may be a leftover
+        packages = sorted(local_app.glob("Packages/Claude_*/LocalCache/Roaming/Claude"))
+        if packages:
+            return packages[0] / "claude_desktop_config.json"
+        # 3. Classic Windows %APPDATA%\Claude\claude_desktop_config.json
         roaming = Path(os.environ.get("APPDATA", runtime.home / "AppData" / "Roaming"))
         classic = roaming / "Claude" / "claude_desktop_config.json"
         if classic.is_file() or classic.parent.is_dir():
             return classic
-        # 3. macOS ~/Library/Application Support/Claude/claude_desktop_config.json
+        # 4. macOS ~/Library/Application Support/Claude/claude_desktop_config.json
         macos = runtime.home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
         if macos.is_file() or macos.parent.is_dir():
             return macos

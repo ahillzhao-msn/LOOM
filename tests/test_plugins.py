@@ -413,3 +413,33 @@ await new Promise((r) => setTimeout(r, 150));
     assert "dsh-session-42" in state["closed_sessions"]  # type: ignore[operator]
     assert len(state["pre_llm_calls"]) == 1  # type: ignore[arg-type]
     assert state["pre_llm_calls"][0]["session_id"] == ""  # type: ignore[index]
+
+
+@pytest.mark.parametrize("has_config", [True, False])
+def test_claude_desktop_store_package_is_detected(tmp_path: Path, monkeypatch, has_config):
+    """The MSIX build keeps its config in the package's redirected %APPDATA%."""
+    local, roaming = tmp_path / "AppData" / "Local", tmp_path / "AppData" / "Roaming"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    package = local / "Packages" / "Claude_abc123" / "LocalCache" / "Roaming" / "Claude"
+    package.mkdir(parents=True)
+    # Claude-Data may exist without any profile, and %APPDATA%\Claude may be a leftover.
+    (local / "Claude-Data").mkdir()
+    (roaming / "Claude").mkdir(parents=True)
+    cfg = package / "claude_desktop_config.json"
+    if has_config:
+        cfg.write_text(json.dumps({"preferences": {"theme": "dark"}}), encoding="utf-8")
+
+    adapter, spec = ClaudeDesktopPluginAdapter(), PluginSpec()
+    runtime = RuntimeEnv(home=tmp_path, python_exe="python3")
+    assert adapter.install(spec, runtime, dry_run=False).target == str(cfg)
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert "loom" in data["mcpServers"]
+    assert data.get("preferences") == ({"theme": "dark"} if has_config else None)
+
+    # A Claude-Data profile is where newer builds keep their settings, so it wins.
+    profile = local / "Claude-Data" / "claude_1" / "claude_desktop_config.json"
+    profile.parent.mkdir()
+    profile.write_text("{}", encoding="utf-8")
+    assert adapter.detect_target(runtime) == profile
