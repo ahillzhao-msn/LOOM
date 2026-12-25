@@ -10,7 +10,7 @@
   },
   "license": "MIT",
   "server": {
-    "type": "python",
+    "type": "binary",
     "entry_point": "server/mcp_server.py",
     "mcp_config": {
       "command": "<PATH_TO_PYTHON3>",
@@ -44,5 +44,6 @@
       "name": "loom_relay",
       "description": "Ephemeral in-memory cross-host live session messaging"
     }
-  ]
+  ],
+  "icon": "icon.png"
 }

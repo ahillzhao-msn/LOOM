@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -154,6 +155,7 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
     monkeypatch.delenv("DSH_HOME", raising=False)
+    monkeypatch.setattr(DeepSeekHarnessPluginAdapter, "_find_dsh_cli", staticmethod(lambda: None))
 
     spec = PluginSpec()
     runtime = RuntimeEnv(home=tmp_path, python_exe="python3")
@@ -475,3 +477,61 @@ def test_claude_desktop_store_package_is_detected(tmp_path: Path, monkeypatch, h
     profile.parent.mkdir()
     profile.write_text("{}", encoding="utf-8")
     assert adapter.detect_target(runtime) == profile
+
+
+@pytest.mark.parametrize("cli_works", [True, False])
+def test_dsh_bundle_replaces_loose_row(tmp_path: Path, monkeypatch, cli_works):
+    monkeypatch.delenv("DSH_HOME", raising=False)
+    profile = tmp_path / ".dsh" / "profiles" / "desktop"
+    profile.mkdir(parents=True)
+    patch = profile / "cordis.patch.yml"
+    patch.write_text(
+        "- id: keep\n  name: x\n- insert:\n  - id: loom\n    name: ../../plugins/loom/index.mjs\n", encoding="utf-8"
+    )
+    adapter, spec, runtime = DeepSeekHarnessPluginAdapter(), PluginSpec(), RuntimeEnv(home=tmp_path)
+    monkeypatch.setattr(adapter, "_find_dsh_cli", lambda: "dsh")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] != "dsh":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert "id: loom" not in patch.read_text(encoding="utf-8")  # never mounted twice
+        assert kwargs["env"]["DSH_HOME"] == str(tmp_path / ".dsh")
+        if not cli_works:
+            return subprocess.CompletedProcess(cmd, 1, "", "pnpm failed")
+        name = json.loads((Path(cmd[-1]) / "package.json").read_text(encoding="utf-8"))["name"]
+        manifest = {"dependencies": {name: "link:x"}, "dsh": {"profile": {"bundles": [name]}}}
+        (profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("loom.plugins.deepseek_harness.subprocess.run", fake_run)
+    for _ in range(2):
+        report = adapter.install(spec, runtime)
+        text = patch.read_text(encoding="utf-8")
+        assert "id: keep" in text
+        assert ("id: loom" in text) is not cli_works
+        assert any("pnpm failed" in n for n in report.notes) is not cli_works
+        assert adapter.verify(spec, runtime).ok is True
+    assert (tmp_path / ".dsh" / "plugins" / "loom" / "icon.svg").is_file()
+
+
+def test_claude_desktop_extension_replaces_mcp_entry(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    data_dir = tmp_path / "Local" / "Claude-Data" / "claude_1"
+    data_dir.mkdir(parents=True)
+    cfg = data_dir / "claude_desktop_config.json"
+    cfg.write_text('{"mcpServers": {"other": {"command": "x"}}}', encoding="utf-8")
+    adapter, spec, runtime = ClaudeDesktopPluginAdapter(), PluginSpec(), RuntimeEnv(home=tmp_path, python_exe="py3")
+    adapter.install(spec, runtime)
+    assert "loom" in json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]
+
+    with zipfile.ZipFile(tmp_path / ".loom" / "dist" / "loom.mcpb") as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert archive.read(manifest["icon"]).startswith(b"\x89PNG")
+        assert manifest["server"]["entry_point"] in archive.namelist()
+        assert manifest["server"]["type"] == "binary"  # "python" needs a Python on PATH
+        assert manifest["server"]["mcp_config"]["command"] == "py3"
+        archive.extractall(data_dir / "Claude Extensions" / "local.loom")
+    assert adapter.verify(spec, runtime).ok is False  # listed twice
+    adapter.install(spec, runtime)
+    assert set(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"]) == {"other"}
+    assert adapter.verify(spec, runtime).ok is True

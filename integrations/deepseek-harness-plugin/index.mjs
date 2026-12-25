@@ -20,7 +20,6 @@ import { fileURLToPath } from "node:url";
 export const name = "loom";
 export const inject = ["tools"];
 
-
 const HOST_NAME = "deepseek-harness";
 const SIDECAR_DIR = join(homedir(), ".loom", "sidecar");
 const PLUGIN_SOURCE = Object.freeze({ kind: "loom", form: "notice", summary: "LOOM knowledge context" });
