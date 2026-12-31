@@ -26,7 +26,7 @@ import os
 import pickle
 import subprocess
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import yaml
 
@@ -103,11 +103,11 @@ def _set_schema_val(meta: dict, key: str, val: str):
         meta[key] = val
         return
     try:
-        if schema_type == int:
+        if schema_type is int:
             meta[key] = int(val)
-        elif schema_type == float:
+        elif schema_type is float:
             meta[key] = float(val)
-        elif schema_type == bool:
+        elif schema_type is bool:
             meta[key] = val.lower() in ("on", "true", "yes", "1")
         else:
             meta[key] = val

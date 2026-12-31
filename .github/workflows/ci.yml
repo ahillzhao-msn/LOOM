@@ -2,16 +2,25 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   lint-test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.14"]
+
+    env:
+      # Without this, uv uses the version in .python-version for every job.
+      UV_PYTHON: ${{ matrix.python-version }}
+      LOOM_EMBEDDING_MODEL: ${{ github.workspace }}/.models/multilingual-e5-small
 
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +30,26 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
-
       - name: Install dependencies
-        run: |
-          uv venv --python ${{ matrix.python-version }}
-          uv pip install -e ".[dev]"
+        run: uv sync --locked
 
       - name: Lint with ruff
-        run: uv run ruff check src/
+        run: uv run --locked ruff check src/
+
+      - name: Cache embedding model
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: .models
+          key: multilingual-e5-small-int8-761b726d
+
+      - name: Download embedding model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          base=https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78
+          for file in tokenizer.json onnx/model_int8.onnx; do
+            curl -fsSL --retry 3 --create-dirs -o "$LOOM_EMBEDDING_MODEL/$file" "$base/$file"
+          done
 
       - name: Test with pytest
-        run: uv run pytest --cov=loom --cov-report=term-missing
+        run: uv run --locked pytest --cov=loom --cov-report=term-missing

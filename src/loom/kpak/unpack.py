@@ -20,7 +20,6 @@ import logging
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -60,7 +59,6 @@ def unpack_kpak(kpak_path: str | Path) -> dict:
             manifest: dict = json.load(f)
 
         domain = manifest["domain"]
-        kpak_version = manifest.get("kpak_version", 1)
         expected_dim = manifest.get("embedding_dim", 384)
 
         # 验证兼容性

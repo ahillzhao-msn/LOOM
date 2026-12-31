@@ -18,7 +18,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any
 
 from loom.config import get_config
 
@@ -174,7 +174,6 @@ def _render_template(template: str, ctx: RuleContext) -> str:
       {solidified[0].content} → 列表索引+屬性
       {value + 0.1:min9} → 數值運算+裁剪
     """
-    import math
 
     def _replace(match):
         expr = match.group(1)

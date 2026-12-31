@@ -8,8 +8,6 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
 
 from loom.config import get_config
 from loom.knowledge.rag.vector_store import VectorStore

@@ -9,10 +9,23 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="module", autouse=True)
 def dr():
+    """Three domains with their cluster mapping, written to the (empty) test data folder."""
+    import json
+    from loom.config import get_config
+    from loom.knowledge.classify import soft_classify
     from loom.knowledge.classify.domain_registry import DomainRegistry
-    return DomainRegistry.instance()
+
+    registry = DomainRegistry.reset()
+    rng = np.random.default_rng(0)
+    entities = [registry.register_from_centroid(name, rng.normal(size=384).tolist(), count=1)
+                for name in ("DOMAIN_A", "DOMAIN_B", "DOMAIN_C")]
+    mapping = {"clusters": {str(i): {"cluster_id": e.id} for i, e in enumerate(entities)}}
+    path = get_config().data_dir / "cluster_mapping.json"
+    path.write_text(json.dumps(mapping), encoding="utf-8")
+    soft_classify._CLUSTER_CENTROIDS = soft_classify._CLUSTER_MAP = None
+    return registry
 
 
 # ── soft_classify: _name_to_cluster_id ────────────────────
@@ -46,9 +59,8 @@ class TestLoadClusterCentroids:
         from loom.config import get_config
         centroids = _load_cluster_centroids()
         cm_path = get_config().data_dir / "cluster_mapping.json"
-        cm = json.loads(cm_path.read_text())
-        expected = len(cm.get("clusters", {}))
-        assert len(centroids) == expected
+        cm = json.loads(cm_path.read_text(encoding="utf-8"))
+        assert len(centroids) == len(cm["clusters"]) == 3
 
     def test_centroids_are_ndarray(self):
         from loom.knowledge.classify.soft_classify import _load_cluster_centroids
@@ -65,6 +77,7 @@ class TestLoadClusterCentroids:
             assert bad not in src, f"Hardcoded string '{bad}' found in soft_classify.py!"
 
 
+@pytest.mark.usefixtures("embedding_model")
 class TestHierarchicalSearch:
     """hierarchical_search must work end-to-end."""
 
@@ -93,6 +106,7 @@ class TestHierarchicalSearch:
 
 # ── classify: pure embedding ──────────────────────────────
 
+@pytest.mark.usefixtures("embedding_model")
 class TestClassify:
     """classify() — embedding-only, no regex fallback."""
 

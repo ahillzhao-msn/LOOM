@@ -16,9 +16,9 @@ import os
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
-from .models import TurnRecord, SessionRecord, ConversationRecord
+from .models import SessionRecord, ConversationRecord
 
 
 # ── 全局开关 ──
@@ -292,19 +292,18 @@ class Shuttle:
                 from yicenet.display import hexagram_symbol as _sym
                 def _hx_sym(hid): return _sym(hid + 1)
             except (ImportError, ModuleNotFoundError):
-                _hx_sym = lambda hid: f"#{hid}"
+                def _hx_sym(hid): return f"#{hid}"
 
             pattern = ""
-            judgement = ""
             if len(ids) >= 3:
                 diffs = [abs(ids[i] - ids[i-1]) for i in range(1, len(ids))]
                 avg_s = sum(diffs) / len(diffs)
                 if avg_s <= 1:
-                    pattern = "稳定"; judgement = "节奏平稳"
+                    pattern = "稳定"  # 节奏平稳
                 elif avg_s <= 5:
-                    pattern = "漂移"; judgement = "主题流变"
+                    pattern = "漂移"  # 主题流变
                 else:
-                    pattern = "跳跃"; judgement = "方向转换"
+                    pattern = "跳跃"  # 方向转换
 
             named_parts = [_hx_sym(h) + " " + (hexagram_display(h) or "") for h in ids]
             named_chain = " → ".join(named_parts)

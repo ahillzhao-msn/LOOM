@@ -68,7 +68,7 @@ def main():
             sys.exit(1)
         try:
             result = unpack_kpak(kpak_path)
-            print(f"✅ 导入完成")
+            print("✅ 导入完成")
             print(f"   域: {result['domain']}")
             print(f"   导入: {result['imported']} 条")
             print(f"   centroid 合并: {'是' if result['merged_centroid'] else '否'}")

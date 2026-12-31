@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import pickle
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -189,7 +189,6 @@ class StatusCache:
         entry.force_probe = False
 
         # 新鮮度重置
-        elapsed = 0.0
         entry.freshness = 1.0
 
         # backoff：狀態未變則增，變則重置

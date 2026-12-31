@@ -527,7 +527,8 @@ def test_dsh_older_bundle_is_replaced(tmp_path: Path, monkeypatch, cli):
         (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
         (package / "cordis.patch.yml").write_text(f"- insert:\n    - id: {row}\n      name: x\n", encoding="utf-8")
     patch = profile / "cordis.patch.yml"
-    patch.write_text("[]\n", encoding="utf-8")
+    layer = "- id: otel\n  disabled: !!js process.platform === 'win32'\n"
+    patch.write_text(layer, encoding="utf-8")
 
     def bundles():
         return json.loads((profile / "package.json").read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"]
@@ -562,7 +563,7 @@ def test_dsh_older_bundle_is_replaced(tmp_path: Path, monkeypatch, cli):
     notes = "\n".join(adapter.install(spec, runtime).notes)
     report = adapter.verify(spec, runtime)
     assert old in notes
-    assert patch.read_text(encoding="utf-8") == "[]\n"  # no loose row next to a bundle
+    assert patch.read_text(encoding="utf-8") == layer  # no loose row next to a bundle
     if cli == "works":
         assert bundles() == ["@deepseek-ai/dsh-base", "other-bundle", "loom-dsh-plugin"]
         assert report.ok is True
@@ -614,6 +615,16 @@ def test_dsh_patch_file_keeps_comments_and_layout(tmp_path: Path):
     assert patch.read_bytes().startswith(b"# Your patch layer\n- insert:\n")
     merge(patch, [])
     assert patch.read_bytes() == template
+
+    # DSH's `!!js` expressions are kept, by an edit as well as by a rewrite.
+    js = b"- id: otel\n  disabled: !!js process.platform === 'win32'\n"
+    patch.write_bytes(js + loose)
+    merge(patch, [])
+    assert patch.read_bytes() == js
+    patch.write_bytes(b"[{id: otel, disabled: !!js 'a && b'}, {insert: [{id: loom, name: y}]}]\n")
+    merge(patch, [])
+    text = patch.read_text(encoding="utf-8")
+    assert "disabled: !!js 'a && b'" in text and "id: loom" not in text
 
     # Flow style cannot be edited line by line: the file is rewritten, with the same data.
     patch.write_bytes(b"[{id: keep, name: x}, {insert: [{id: loom, name: y}]}]\n")

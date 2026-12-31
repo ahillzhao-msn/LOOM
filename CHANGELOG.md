@@ -35,6 +35,11 @@
 - The Claude Desktop installer finds the config of the Microsoft Store (MSIX) build, which is redirected to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`. It previously reported `claude_desktop_config.json not found`.
 - DeepSeek Harness: `install` replaces a LOOM bundle that a profile loads under another package name; it previously added `loom-dsh-plugin` next to it, so LOOM was mounted twice. If the old bundle cannot be removed, nothing is added, and `verify` reports it.
 - DeepSeek Harness: `install` keeps the comments and layout of `cordis.patch.yml`, and does not write the file when there is nothing to change.
+- DeepSeek Harness: `install` and `verify` accept `!!js` expressions in `cordis.patch.yml` and keep them; they previously stopped with a `ConstructorError`.
+- `find_partners()` and `ContextSpace.record()` work again. Since v4.0.1 every call raised `NameError`, because they still used helpers of the removed `flow.py`.
+- Search no longer misses documents when the knowledge base holds many copies of one text. The copies can split Chroma's HNSW index, which then returned only them; up to 8192 rows are now compared directly in that case.
+- Tests run in an empty home folder. They previously wrote test entries to the developer's real knowledge base.
+- CI runs on `master` (it only listened to `main`, which does not exist), tests each Python version of its matrix, and runs the end-to-end tests with the real ONNX model.
 
 ## v4.1.0 (2026-06-01) — Archive: KAFED Legacy Cleanup
 

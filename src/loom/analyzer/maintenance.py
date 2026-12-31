@@ -14,10 +14,15 @@ LOOM Analyzer — 任務規劃層。
 
 from __future__ import annotations
 
-from loom._winflags import NO_WINDOW
+import json
+import subprocess
+import sys as _sys
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from pathlib import Path
+
+from loom._winflags import NO_WINDOW
+from loom.config import get_config
 
 
 class TaskType(Enum):
@@ -98,10 +103,7 @@ _TASK_REGISTRY_PATH: str = ""
 def _registry_path() -> Path:
     global _TASK_REGISTRY_PATH
     if not _TASK_REGISTRY_PATH:
-        from loom.config import get_config
-        from pathlib import Path
         _TASK_REGISTRY_PATH = str(get_config().data_dir / "task_registry.yaml")
-    from pathlib import Path
     return Path(_TASK_REGISTRY_PATH)
 
 
@@ -214,13 +216,6 @@ _load_registry()
 # ── 向下兼容包裝 ──────────────────────────────
 # 以下函數供 engine.py / __init__.py 導入用。
 # 實際執行已遷移至 ~/.hermes/bin/pulse-check.py。
-
-import json
-import subprocess
-import sys as _sys
-from pathlib import Path as _Path
-
-from loom.config import get_config
 
 
 def _pulse_check_bin() -> str:

@@ -11,7 +11,6 @@ import hashlib
 import logging
 import uuid
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger("loom.knowledge.ingest")
 

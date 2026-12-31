@@ -70,14 +70,6 @@ class SoftResult:
         if not self.candidates:
             return None
         
-        # Collect unique domain cluster_ids
-        cluster_ids = set()
-        for c in self.candidates:
-            if c.level == 0:
-                # Domain-level candidates - use cluster_id from metadata
-                # Need to map domain name to cluster_id
-                pass
-        
         return self.search_filter
 
 

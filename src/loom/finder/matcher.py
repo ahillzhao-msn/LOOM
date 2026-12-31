@@ -8,7 +8,7 @@ LOOM Finder — 模型匹配與路由核心數據結構。
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 import numpy as np
 
@@ -169,7 +169,6 @@ class WorkerCandidate:
 
     def describe(self) -> str:
         """人類可讀描述（無 emoji、無 ANSI）。"""
-        status = "online" if self.is_online else "offline"
         cost = "free" if self.is_free else f"${self.cost_per_token:.6f}/tok"
         ctx = self.context_window
         caps = ",".join(self.capability_tags[:4]) if self.capability_tags else ""
