@@ -9,6 +9,8 @@ import hashlib
 import uuid
 from typing import Any
 
+import numpy as np
+
 from loom import _msvc
 from loom.config import get_config
 from loom.knowledge.rag.embedding import embed_query, embed_texts
@@ -17,6 +19,8 @@ from loom.knowledge.rag.embedding import embed_query, embed_texts
 _PAGE = 5000
 # Candidate windows search() opens, in order, to get past duplicated content.
 _WIDE_WINDOWS = (256, 4096, 8192)
+# Largest result set search() compares row by row when the index misses rows.
+_SCAN_LIMIT = 8192
 
 
 class VectorStore:
@@ -119,7 +123,22 @@ class VectorStore:
             )
             if len(out) >= top_k or len(ids) < window:
                 break
+
+        if len(out) < top_k and len(ids) < window:
+            # Either there are no more rows, or the index cannot reach them: many
+            # copies of one vector can split Chroma's HNSW graph into parts.
+            stored = len(self._get_paged(where, limit=_SCAN_LIMIT + 1, include=[])["ids"])
+            if len(ids) < stored <= _SCAN_LIMIT:
+                return self._scan(query_emb, where, top_k)
         return out
+
+    def _scan(self, query_emb: list[float], where: dict[str, Any] | None, top_k: int) -> list[dict]:
+        """Exact search: compares the query with every matching row."""
+        rows = self._get_paged(where, include=["embeddings", "documents", "metadatas"])
+        similarity = np.asarray(rows["embeddings"]) @ np.asarray(query_emb)
+        order = np.argsort(-similarity, kind="stable")
+        return self._unique(*([rows[key][i] for i in order] for key in ("ids", "documents", "metadatas")),
+                            (1.0 - similarity[order]) / self._distance_scale, top_k)
 
     def _unique(self, ids, documents, metadatas, distances, top_k: int) -> list[dict]:
         """First (closest) hit per content hash, at most top_k."""
