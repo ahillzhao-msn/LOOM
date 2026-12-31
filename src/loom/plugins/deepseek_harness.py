@@ -42,6 +42,17 @@ BUNDLE_PACKAGE = "loom-dsh-plugin"
 _LEGACY_BRIDGE_IDS = frozenset({"mcp-loom", "hooks-loom"})
 
 
+def _inserted_rows(data: Any) -> list[dict[str, Any]]:
+    """Rows that a parsed cordis patch inserts."""
+    return [
+        row
+        for entry in (data if isinstance(data, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("insert"), list)
+        for row in entry["insert"]
+        if isinstance(row, dict)
+    ]
+
+
 class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter):
     """Packages LOOM as a first-class native Cordis plugin for DeepSeek Harness (dsh)."""
 
@@ -166,72 +177,151 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def _install_bundle(self, cli: str, dsh_home: Path, profile_dir: Path, plugin_dir: Path) -> str | None:
-        """Install the bundle with DSH's own package command. Returns an error text, or None."""
+    @staticmethod
+    def _other_loom_bundles(profile_dir: Path, row_id: str) -> list[str]:
+        """Bundles of this profile that mount LOOM under another package name."""
+        import yaml
+
+        def read_json(path: Path) -> Any:
+            return json.loads(path.read_text(encoding="utf-8"))
+
+        try:
+            names = read_json(profile_dir / "package.json")["dsh"]["profile"]["bundles"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        found: list[str] = []
+        for name in names:
+            if name == BUNDLE_PACKAGE:
+                continue
+            try:
+                root = profile_dir / "node_modules" / name
+                patches = read_json(root / "package.json")["dsh"]["bundle"]["patch"]
+                for rel in [patches] if isinstance(patches, str) else patches:
+                    data = yaml.safe_load((root / rel).read_text(encoding="utf-8"))
+                    if any(row.get("id") == row_id for row in _inserted_rows(data)):
+                        found.append(name)
+                        break
+            except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
+                continue  # DSH's own bundles are not in the profile's node_modules
+        return found
+
+    @staticmethod
+    def _dsh_plugin(cli: str, dsh_home: Path, profile_dir: Path, *args: str) -> tuple[bool, str]:
+        """Run DSH's own package command in a profile. Returns success and the end of its output."""
         try:
             run = subprocess.run(
-                [cli, "plugin", "--profile", profile_dir.name, "add", str(plugin_dir)],
+                [cli, "plugin", "--profile", profile_dir.name, *args],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
                 env={**os.environ, "DSH_HOME": str(dsh_home)}, cwd=str(dsh_home), creationflags=NO_WINDOW,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            return str(exc)
-        if run.returncode == 0 and self._bundle_selected(profile_dir):
+            return False, str(exc)
+        return run.returncode == 0, (run.stderr or run.stdout).strip()[-300:] or f"exit code {run.returncode}"
+
+    def _install_bundle(self, cli: str, dsh_home: Path, profile_dir: Path, plugin_dir: Path) -> str | None:
+        """Install the bundle with DSH's own package command. Returns an error text, or None."""
+        ok, output = self._dsh_plugin(cli, dsh_home, profile_dir, "add", str(plugin_dir))
+        return None if ok and self._bundle_selected(profile_dir) else output
+
+    def _remove_bundles(self, cli: str | None, dsh_home: Path, profile_dir: Path, names: list[str]) -> str | None:
+        """Remove bundles from a profile (their source folders stay). Returns an error text, or None."""
+        if not names:
             return None
-        return (run.stderr or run.stdout).strip()[-300:] or f"exit code {run.returncode}"
+        if cli is None:
+            return "the dsh command was not found"
+        ok, output = self._dsh_plugin(cli, dsh_home, profile_dir, "remove", *names)
+        return None if ok else output
 
     @staticmethod
+    def _edit_patch_text(raw: str, managed_ids: set[str], rows: list[dict[str, Any]], *, empty: bool) -> str:
+        """Drop the managed rows and append `rows` line by line; every other line stays as it is."""
+        import yaml
+
+        def row_id(node: yaml.Node) -> str | None:
+            pairs = node.value if isinstance(node, yaml.MappingNode) else []
+            return next((v.value for k, v in pairs if k.value == "id"), None)
+
+        doomed: list[int] = []
+        root = yaml.compose(raw, Loader=yaml.SafeLoader)
+        for entry in root.value if isinstance(root, yaml.SequenceNode) else []:
+            pairs = entry.value if isinstance(entry, yaml.MappingNode) else []
+            items = next((v.value for k, v in pairs if k.value == "insert" and isinstance(v, yaml.SequenceNode)), [])
+            gone = [item for item in items if row_id(item) in managed_ids]
+            doomed += [node.start_mark.line for node in ([entry] if gone and len(gone) == len(items) else gone)]
+
+        lines = raw.splitlines(keepends=True)
+        for start in reversed(doomed):
+            indent = len(lines[start]) - len(lines[start].lstrip())
+            last = start
+            for i in range(start + 1, len(lines)):
+                text = lines[i].strip()
+                if not text or text.startswith("#"):
+                    continue
+                if len(lines[i]) - len(lines[i].lstrip()) <= indent:
+                    break
+                last = i
+            del lines[start:last + 1]
+        if empty:
+            lines = [line for line in lines if line.strip() != "[]"]
+        text = "".join(lines)
+        if rows or empty:
+            if text and not text.endswith("\n"):
+                text += "\n"
+            text += yaml.safe_dump([{"insert": rows}] if rows else [], sort_keys=False, allow_unicode=True)
+        return text
+
+    @classmethod
     def _merge_cordis_patch(
+        cls,
         patch_path: Path,
         rows: list[dict[str, Any]],
         *,
         backup: bool = True,
     ) -> None:
-        """Idempotently merge native LOOM Cordis row (or, without rows, remove it) while migrating away legacy bridge rows."""
+        """Idempotently merge native LOOM Cordis row (or, without rows, remove it) while migrating away legacy bridge rows.
+
+        The file belongs to the user: it is not written when nothing changes, and comments are kept.
+        """
         import yaml
 
         patch_path.parent.mkdir(parents=True, exist_ok=True)
-        raw = patch_path.read_text(encoding="utf-8") if patch_path.exists() else ""
-        if backup and patch_path.exists():
-            bak = patch_path.with_suffix(patch_path.suffix + ".bak-pre-loom")
-            if not bak.exists():
-                shutil.copy2(patch_path, bak)
-
+        # Bytes, so that the user's line endings survive.
+        raw = patch_path.read_bytes().decode("utf-8") if patch_path.exists() else ""
         data = yaml.safe_load(raw) if raw.strip() else []
         if not isinstance(data, list):
             data = []
 
         managed_ids = {"loom", *(r["id"] for r in rows), *_LEGACY_BRIDGE_IDS}
-        cleaned_entries: list[Any] = []
+        entries: list[Any] = []
         for entry in data:
-            if isinstance(entry, dict) and isinstance(entry.get("insert"), list):
-                kept = [
-                    item
-                    for item in entry["insert"]
-                    if not (isinstance(item, dict) and item.get("id") in managed_ids)
-                ]
-                if kept:
-                    new_entry = dict(entry)
-                    new_entry["insert"] = kept
-                    cleaned_entries.append(new_entry)
-            else:
-                cleaned_entries.append(entry)
+            inserted = entry.get("insert") if isinstance(entry, dict) else None
+            if isinstance(inserted, list):
+                kept = [i for i in inserted if not (isinstance(i, dict) and i.get("id") in managed_ids)]
+                if len(kept) < len(inserted):
+                    if not kept:
+                        continue
+                    entry = {**entry, "insert": kept}
+            entries.append(entry)
+        expected = [*entries, {"insert": rows}] if rows else entries
+        if patch_path.exists() and expected == data:
+            return
 
-        if rows:
-            cleaned_entries.append({"insert": rows})
-        header = (
-            "# Cordis profile patch layer (native LOOM plugin: id=loom).\n"
-            "# Preserves all non-LOOM entries; live-reloaded when patchReload: live.\n"
-        )
-        rendered = header + yaml.safe_dump(
-            cleaned_entries,
-            sort_keys=False,
-            allow_unicode=True,
-            default_flow_style=False,
-        )
-        parsed = yaml.safe_load(rendered)
-        assert isinstance(parsed, list)
-        patch_path.write_text(rendered, encoding="utf-8")
+        try:
+            updated = cls._edit_patch_text(raw, managed_ids, rows, empty=not entries)
+            edited = yaml.safe_load(updated) == expected
+        except yaml.YAMLError:
+            edited = False
+        if not edited:
+            # Unusual layout (flow style, anchors): rewrite the file rather than risk a bad edit.
+            updated = (
+                "# Cordis profile patch layer (native LOOM plugin: id=loom).\n"
+                "# Preserves all non-LOOM entries; live-reloaded when patchReload: live.\n"
+            ) + yaml.safe_dump(expected, sort_keys=False, allow_unicode=True, default_flow_style=False)
+        if backup and patch_path.exists():
+            bak = patch_path.with_suffix(patch_path.suffix + ".bak-pre-loom")
+            if not bak.exists():
+                shutil.copy2(patch_path, bak)
+        patch_path.write_bytes(updated.encode("utf-8"))
 
     @staticmethod
     def _render_cordis_plugin_mjs(spec: PluginSpec) -> str:
@@ -794,10 +884,22 @@ export function apply(ctx, config = {{}}) {{
         cli = self._find_dsh_cli()
         for pf in patch_files:
             written.append(str(pf))
-            if not dry_run and (cli or self._bundle_selected(pf.parent)):
-                # DSH mounts both a loose row and a bundle, so the row goes before the bundle comes.
+            others = self._other_loom_bundles(pf.parent, spec.name)
+            if dry_run and others:
+                notes.append(f"{BUNDLE_PACKAGE} replaces {', '.join(others)} in profile {pf.parent.name}.")
+                continue
+            if not dry_run and (cli or others or self._bundle_selected(pf.parent)):
+                # DSH mounts a loose row and every bundle, so the old ones go before the new bundle comes.
                 self._merge_cordis_patch(pf, [], backup=True)
-                error = None
+                error = self._remove_bundles(cli, dsh_home, pf.parent, others)
+                if error is not None:
+                    notes.append(
+                        f"Profile {pf.parent.name} still loads LOOM from {', '.join(others)}, which could not be "
+                        f"removed; remove it and run install again: {error}"
+                    )
+                    continue
+                if others:
+                    notes.append(f"Removed older LOOM bundle {', '.join(others)} from profile {pf.parent.name}.")
                 if not self._bundle_selected(pf.parent):
                     error = self._install_bundle(str(cli), dsh_home, pf.parent, plugin_dir)
                 if error is None:
@@ -863,15 +965,11 @@ export function apply(ctx, config = {{}}) {{
         for pf in patch_files:
             try:
                 parsed = yaml.safe_load(pf.read_text(encoding="utf-8")) or []
-                entries = [
-                    item
-                    for entry in parsed
-                    if isinstance(entry, dict) and isinstance(entry.get("insert"), list)
-                    for item in entry["insert"]
-                    if isinstance(item, dict)
-                ]
-                by_id = {e.get("id"): e for e in entries}
-                if self._bundle_selected(pf.parent):
+                by_id = {row.get("id"): row for row in _inserted_rows(parsed)}
+                others = self._other_loom_bundles(pf.parent, spec.name)
+                if others:
+                    errors.append(f"profile {pf.parent.name} loads LOOM from {', '.join(others)}; run install again")
+                elif self._bundle_selected(pf.parent):
                     if spec.name in by_id:
                         errors.append(f"{pf} mounts LOOM a second time next to the bundle; run install again")
                     else:

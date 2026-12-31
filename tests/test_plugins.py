@@ -514,6 +514,114 @@ def test_dsh_bundle_replaces_loose_row(tmp_path: Path, monkeypatch, cli_works):
     assert (tmp_path / ".dsh" / "plugins" / "loom" / "icon.svg").is_file()
 
 
+@pytest.mark.parametrize("cli", ["works", "fails", "missing"])
+def test_dsh_older_bundle_is_replaced(tmp_path: Path, monkeypatch, cli):
+    """A LOOM bundle under another package name must not end up mounted next to the new one."""
+    monkeypatch.delenv("DSH_HOME", raising=False)
+    old = "@someone/dsh-loom"
+    profile = tmp_path / ".dsh" / "profiles" / "desktop"
+    for name, row in ((old, "loom"), ("other-bundle", "other")):
+        package = profile / "node_modules" / name
+        package.mkdir(parents=True)
+        manifest = {"name": name, "dsh": {"bundle": {"patch": ["./cordis.patch.yml"]}}}
+        (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (package / "cordis.patch.yml").write_text(f"- insert:\n    - id: {row}\n      name: x\n", encoding="utf-8")
+    patch = profile / "cordis.patch.yml"
+    patch.write_text("[]\n", encoding="utf-8")
+
+    def bundles():
+        return json.loads((profile / "package.json").read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"]
+
+    def select(names):
+        manifest = {"dependencies": dict.fromkeys(names, "link:x"), "dsh": {"profile": {"bundles": names}}}
+        (profile / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    # "@deepseek-ai/dsh-base" ships with DSH, so it is not in the profile's node_modules.
+    select(["@deepseek-ai/dsh-base", "other-bundle", old])
+    adapter, spec, runtime = DeepSeekHarnessPluginAdapter(), PluginSpec(), RuntimeEnv(home=tmp_path)
+    monkeypatch.setattr(adapter, "_find_dsh_cli", lambda: None if cli == "missing" else "dsh")
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] != "dsh":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cli == "fails":
+            return subprocess.CompletedProcess(cmd, 1, "", "pnpm failed")
+        action, target = cmd[-2:]
+        if action == "remove":
+            select([n for n in bundles() if n != target])
+        else:
+            assert old not in bundles()  # never mounted twice
+            select([*bundles(), json.loads((Path(target) / "package.json").read_text(encoding="utf-8"))["name"]])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("loom.plugins.deepseek_harness.subprocess.run", fake_run)
+    assert any(old in e for e in adapter.verify(spec, runtime).errors)
+    assert any(old in n for n in adapter.install(spec, runtime, dry_run=True).notes)
+    assert old in bundles()
+
+    notes = "\n".join(adapter.install(spec, runtime).notes)
+    report = adapter.verify(spec, runtime)
+    assert old in notes
+    assert patch.read_text(encoding="utf-8") == "[]\n"  # no loose row next to a bundle
+    if cli == "works":
+        assert bundles() == ["@deepseek-ai/dsh-base", "other-bundle", "loom-dsh-plugin"]
+        assert report.ok is True
+    else:
+        assert bundles() == ["@deepseek-ai/dsh-base", "other-bundle", old]
+        assert ("pnpm failed" if cli == "fails" else "dsh command was not found") in notes
+        assert any(old in e for e in report.errors)
+
+
+def test_dsh_patch_file_keeps_comments_and_layout(tmp_path: Path):
+    merge = DeepSeekHarnessPluginAdapter._merge_cordis_patch
+    row = {"id": "loom", "name": "../../plugins/loom/index.mjs"}
+    patch = tmp_path / "cordis.patch.yml"
+    backup = tmp_path / "cordis.patch.yml.bak-pre-loom"
+    head = b"# My layer.\r\n- id: locale\r\n  config: {preference: zh}  # inline\r\n"
+    tail = b"\n# Performance: disable telemetry\n- id: otel\n  disabled: true"
+    loose = b"- insert:\n    - id: loom\n      name: ../../plugins/loom/index.mjs\n      config:\n        port: 1\n"
+
+    # Nothing to remove: not written, not backed up.
+    patch.write_bytes(head + tail)
+    merge(patch, [])
+    assert patch.read_bytes() == head + tail
+    assert not backup.exists()
+
+    # Only the LOOM rows go; siblings in the same insert list stay.
+    patch.write_bytes(head + loose + tail)
+    merge(patch, [])
+    assert patch.read_bytes() == head + tail
+    assert backup.read_bytes() == head + loose + tail
+    shared = b"- insert:\n    # mine\n    - id: keep\n      name: x\n"
+    patch.write_bytes(head + shared + b"    - id: mcp-loom\n      name: y\n" + tail)
+    merge(patch, [])
+    assert patch.read_bytes() == head + shared + tail
+
+    # Adding a row appends it; repeating that changes nothing; removing it restores the file.
+    patch.write_bytes(head + tail)
+    merge(patch, [row])
+    added = patch.read_bytes()
+    assert added.startswith(head + tail + b"\n- insert:\n") and b"id: loom" in added
+    merge(patch, [row])
+    assert patch.read_bytes() == added
+    merge(patch, [])
+    assert patch.read_bytes() == head + tail + b"\n"
+
+    # DSH's empty template keeps its comments and stays a valid list.
+    template = b"# Your patch layer\n[]\n"
+    patch.write_bytes(template)
+    merge(patch, [row])
+    assert patch.read_bytes().startswith(b"# Your patch layer\n- insert:\n")
+    merge(patch, [])
+    assert patch.read_bytes() == template
+
+    # Flow style cannot be edited line by line: the file is rewritten, with the same data.
+    patch.write_bytes(b"[{id: keep, name: x}, {insert: [{id: loom, name: y}]}]\n")
+    merge(patch, [])
+    text = patch.read_text(encoding="utf-8")
+    assert "id: keep" in text and "id: loom" not in text
+
+
 def test_claude_desktop_extension_replaces_mcp_entry(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     data_dir = tmp_path / "Local" / "Claude-Data" / "claude_1"
