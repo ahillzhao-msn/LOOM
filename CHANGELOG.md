@@ -33,6 +33,8 @@
 - All LOOM text files are read and written as UTF-8 instead of the Windows locale encoding (`flywheel audit` failed with a `gbk` codec error).
 - `python -m loom.plugins install --dry-run` no longer overwrites the scripts in `~/.loom/sidecar`.
 - The Claude Desktop installer finds the config of the Microsoft Store (MSIX) build, which is redirected to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`. It previously reported `claude_desktop_config.json not found`.
+- DeepSeek Harness: `install` replaces a LOOM bundle that a profile loads under another package name; it previously added `loom-dsh-plugin` next to it, so LOOM was mounted twice. If the old bundle cannot be removed, nothing is added, and `verify` reports it.
+- DeepSeek Harness: `install` keeps the comments and layout of `cordis.patch.yml`, and does not write the file when there is nothing to change.
 
 ## v4.1.0 (2026-06-01) — Archive: KAFED Legacy Cleanup
 
