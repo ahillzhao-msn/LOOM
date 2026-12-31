@@ -27,13 +27,13 @@ out = {
     "env": [os.environ.get(k) for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TQDM_DISABLE")],
 }
 
-from sentence_transformers import SentenceTransformer
-from loom.knowledge.rag.embedding import embed_query
+from loom.knowledge.rag.embedding import embed_query, get_model
 from loom.knowledge.rag.vector_store import VectorStore
 
 calls = []
-_encode = SentenceTransformer.encode
-SentenceTransformer.encode = lambda self, *a, **k: (calls.append(1), _encode(self, *a, **k))[1]
+Model = type(get_model())
+_encode = Model.encode
+Model.encode = lambda self, *a, **k: (calls.append(1), _encode(self, *a, **k))[1]
 
 BOILER = "Purchasing request for quotation approval: help portal navigation menu."
 OTHERS = [
@@ -103,7 +103,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 
 
 @pytest.fixture(scope="module")
-def probe(tmp_path_factory):
+def probe(tmp_path_factory, embedding_model):
     tmp = tmp_path_factory.mktemp("p1")
     script, result = tmp / "probe.py", tmp / "result.json"
     script.write_text(PROBE, encoding="utf-8")
