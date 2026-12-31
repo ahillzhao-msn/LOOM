@@ -13,8 +13,7 @@ LOOM 與 Loom 的唯一交互入口。
 
 from __future__ import annotations
 
-import time
-from typing import Any, Optional
+from typing import Optional
 
 from .models import TurnRecord, SessionRecord, ConversationRecord
 from .factory import TurnFactory, SessionFactory, ConversationFactory

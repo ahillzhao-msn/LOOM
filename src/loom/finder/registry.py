@@ -14,7 +14,6 @@ Registry 是 Explorer 結果的緩存層 + StatusCache 橋接。
 from __future__ import annotations
 
 import pickle
-from typing import Any, Optional
 
 from loom.config import get_config
 from loom.finder.matcher import WorkerCandidate

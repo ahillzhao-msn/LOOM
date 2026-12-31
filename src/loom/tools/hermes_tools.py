@@ -22,7 +22,7 @@ from typing import Optional
 #
 # 所有函數（loom_recommend, loom_solidify 等）在兩種上下文中皆可直接導入使用。
 try:
-    from tools.registry import registry, tool_error
+    from tools.registry import registry
 except ModuleNotFoundError:
     class _DummyRegistry:
         """Hermes 不可用時的安全降級——registry.register() 為 no-op。"""

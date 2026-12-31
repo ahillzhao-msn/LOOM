@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
 
 import numpy as np
 from numpy import dot
 from numpy.linalg import norm
 
 from loom.config import get_config
+from loom.manager.shuttle import Shuttle
 
 
 class ContextSpace:
@@ -97,9 +97,7 @@ class ContextSpace:
         self._buffer.append(entry)
         self._save()
 
-        from loom.manager.shuttle import Shuttle as _Shuttle
-        hop("ctx", f"{model_name} {'+' if success else '-'}",
-            detail=f"buf={len(self._buffer)}")
+        Shuttle.display(f"ctx → {model_name} {'+' if success else '-'} [buf={len(self._buffer)}]")
 
     def record_batch(self, entries: list[dict]) -> None:
         """批量記錄。每個 entry 必須含 context_vec 和 model。"""

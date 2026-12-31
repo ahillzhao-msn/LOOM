@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any
 
 # ── 噪声模式 ──────────────────────────────────────
 # 覆盖 PDF 转换、OCR、网页抓取的常见伪影
@@ -97,7 +96,7 @@ def compute_repetition_ratio(text: str) -> float:
     返回 0.0-1.0，越高越糟糕。
     """
     lines = text.split('\n')
-    long_lines = [l.strip() for l in lines if len(l.strip()) > 20]
+    long_lines = [ln.strip() for ln in lines if len(ln.strip()) > 20]
     if not long_lines:
         return 0.0
     unique = set(long_lines)
@@ -155,8 +154,8 @@ def compute_noise_ratio(text: str) -> float:
     if total == 0:
         return 0.0
     noise = 0
-    for l in lines:
-        stripped = l.strip()
+    for line in lines:
+        stripped = line.strip()
         if not stripped:  # 空行是噪聲
             noise += 1
         elif len(stripped) <= 20 and not stripped.startswith('#'):
@@ -271,8 +270,8 @@ def assess_quality(content: str) -> dict:
     # 空行比检测（排除 markdown 标题）
     total_lines = len(lines)
     content_lines = 0
-    for l in lines:
-        s = l.strip()
+    for line in lines:
+        s = line.strip()
         if len(s) > 20 or s.startswith('#'):
             content_lines += 1
     noise_ratio = (total_lines - content_lines) / max(total_lines, 1)

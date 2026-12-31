@@ -25,7 +25,7 @@ import subprocess
 import time
 from typing import Optional
 
-from loom.finder.status_cache import StatusCache, StatusEntry, compute_freshness
+from loom.finder.status_cache import StatusCache, StatusEntry
 from loom.finder.registry import Registry
 
 

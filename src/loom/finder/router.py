@@ -38,6 +38,7 @@ from loom.config import get_config
 from loom.finder.matcher import WorkerCandidate, FindPartnersRequest, FindPartnersResult
 from loom.finder.registry import Registry
 from loom.finder.context_space import ContextSpace
+from loom.manager.shuttle import Shuttle
 
 
 class Router:
@@ -79,7 +80,7 @@ class Router:
                 if vp.exists():
                     with open(vp, "rb") as f:
                         self._vectors = pickle.load(f)
-            except Exception as exc:
+            except Exception:
                 pass  # 生成失敗時保持空向量，走 keyword fallback
 
     # ══════════════════════════════════════════════════
@@ -204,10 +205,7 @@ class Router:
 
         返回 Result 構建參數字典（match_method, route_mode, aggregation）。
         """
-        from loom.manager.shuttle import Shuttle as _Shuttle
-        chain("find/route", [
-            ("mod", "full", f"cands={len(cands)}"),
-        ], end=f"brief={brief[:30]}")
+        Shuttle.display(f"find/route → mod=full → cands={len(cands)} [brief={brief[:30]}]")
 
         # ── 輸入 1 ⊗ 輸入 2: 子任務向量 × 模型向量（cosine similarity）──
         if self._vectors and brief:
@@ -245,11 +243,8 @@ class Router:
             "n_candidates": len(cands),
         }
 
-        chain("find/done", [
-            ("cap", f"{w_cap}", ""),
-            ("ctx", f"{w_ctx}", ""),
-            ("sta", f"{w_sta}", ""),
-        ], end=f"best={cands[0].name if cands else 'none'}")
+        best = cands[0].name if cands else "none"
+        Shuttle.display(f"find/done → best={best} [cap={w_cap} ctx={w_ctx} sta={w_sta}]")
 
         return dict(match_method="embedding", route_mode="full", aggregation=agg)
 
@@ -259,8 +254,7 @@ class Router:
 
     def _discover_fast_workers(self) -> list[WorkerCandidate]:
         """模型池 < 閾值時：跳過嵌入匹配，走 CLI + 即時探活。"""
-        from loom.manager.shuttle import Shuttle as _Shuttle
-        chain("find/route", [("mod", "fast", "")], end="local+config")
+        Shuttle.display("find/route → mod=fast [local+config]")
 
         workers: list[WorkerCandidate] = []
 
@@ -320,7 +314,7 @@ class Router:
 
         # 探活
         live = self.registry.verify_candidates(workers)
-        chain("find/done", [("", f"{len(live)} fast workers", "")], end="")
+        Shuttle.display(f"find/done → {len(live)} fast workers")
         return live
 
     # ══════════════════════════════════════════════════

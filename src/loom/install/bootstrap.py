@@ -20,11 +20,9 @@ from __future__ import annotations
 from loom._winflags import NO_WINDOW
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 
 # ══════════════════════════════════════════════════
@@ -260,7 +258,7 @@ def generate_loom_yaml(
     # ── llama-server ──
     lines.append("# ── llama-server ──")
     if llama.get("running"):
-        lines.append(f"llama_server:")
+        lines.append("llama_server:")
         lines.append(f"  base_url: {llama['base_url']}")
     lines.append("")
 
@@ -268,7 +266,7 @@ def generate_loom_yaml(
     lines.append("# ── 嵌入模型 ──")
     lines.append("embedding:")
     lines.append(f"  model: {embedding_model}")
-    lines.append(f"  dim: 384")
+    lines.append("  dim: 384")
     # 有 GPU 時可用 cuda
     if gpu.get("available"):
         lines.append("  device: cuda")
@@ -459,7 +457,6 @@ def init_centroids():
     """初始化 centroid 飛輪（最低 seed）。"""
     try:
         from loom.knowledge.rag.vector_store import VectorStore
-        from loom.knowledge.classify import classify
         vs = VectorStore()
         count = vs.count()
         if count > 0:
@@ -605,7 +602,7 @@ except Exception as e:
              ],
             capture_output=True, text=True, timeout=10,
          creationflags=NO_WINDOW)
-        print(f"  ✓ Pulse cron registered (every 15 min)")
+        print("  ✓ Pulse cron registered (every 15 min)")
     except Exception as e:
         print(f"  ⚠ Pulse cron failed: {e}")
 
@@ -700,7 +697,7 @@ def _install_loom_tool_symlink(hermes_available: bool):
         tool_dst.symlink_to(str(tool_src))
         print(f"  ✓ LOOM tool linked: {tool_dst}")
         print(f"    → {tool_src}")
-        print(f"    Note: Hermes auto-registers tools on restart via AST discovery.")
+        print("    Note: Hermes auto-registers tools on restart via AST discovery.")
     except Exception as e:
         print(f"  ⚠ LOOM tool link failed: {e}")
 
@@ -746,7 +743,7 @@ def _install_yicenet_soft(target_python: str = ""):
             if line.strip() and ("✓" in line or "⚠" in line or "Phase" in line or "Error" in line):
                 print(f"   {line.strip()}")
         if r.returncode != 0:
-            print(f"  ⚠ YiCeNet bootstrap had issues (soft — continue)")
+            print("  ⚠ YiCeNet bootstrap had issues (soft — continue)")
         else:
             print("  ✓ YiCeNet initialized")
 
@@ -858,11 +855,11 @@ def bootstrap(auto: bool = False, hermes: bool = False,
     print("╚══════════════════════════════════════════╝")
     print()
     print("  驗證安裝:")
-    print(f"    python3 -c \"import loom; print(loom.__version__)\"")
-    print(f"    loom-heartbeat")
+    print("    python3 -c \"import loom; print(loom.__version__)\"")
+    print("    loom-heartbeat")
     print()
     print("  配置位置:")
-    print(f"    ~/.loom/loom.yaml")
+    print("    ~/.loom/loom.yaml")
     print()
     print("  數據目錄:")
     print(f"    {resolved_data}")

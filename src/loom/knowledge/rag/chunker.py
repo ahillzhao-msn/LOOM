@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any, Iterator
 
 from loom.config import get_config
 from loom.knowledge.quality.quality import clean_text as q_clean, compute_quality_score

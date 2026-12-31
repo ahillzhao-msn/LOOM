@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from loom.scheduler.registry import Task, TaskResult, SimpleTask, registry
+from loom.scheduler.registry import TaskResult, SimpleTask, registry
 
 logger = logging.getLogger("loom.scheduler.builtins")
 

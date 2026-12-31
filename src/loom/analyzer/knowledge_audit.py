@@ -21,9 +21,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Callable
 
-import numpy as np
 
 from loom.config import get_config
 from loom.knowledge.rag.vector_store import VectorStore
@@ -262,8 +261,6 @@ def _check_freshness(ins: KbInspector) -> list[KbIssue]:
     issues: list[KbIssue] = []
     data = ins.all_data()
     metadatas = data.get("metadatas", []) or []
-    docs = data.get("documents", []) or []
-    ids = data.get("ids", []) or []
 
     now = datetime.now(timezone.utc)
     stale_count = 0
@@ -303,7 +300,6 @@ def _check_consistency(ins: KbInspector) -> list[KbIssue]:
     data = ins.all_data()
     docs = data.get("documents", []) or []
     ids = data.get("ids", []) or []
-    metadatas = data.get("metadatas", []) or []
 
     # 近似重複：前50字符相同
     seen_prefixes: dict[str, list[str]] = {}

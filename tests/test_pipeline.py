@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
@@ -80,6 +82,36 @@ class TestFinder:
 
         router = Router()
         assert router is not None
+
+    @pytest.mark.parametrize("online, mode", [(1, "fast"), (5, "full")])
+    def test_find_partners_routes(self, monkeypatch, online, mode):
+        """Both routes return ranked candidates (each used to raise NameError)."""
+        from loom.finder import router as module
+        from loom.finder.matcher import WorkerCandidate
+
+        def no_programs(*args, **kwargs):
+            raise FileNotFoundError
+
+        workers = [WorkerCandidate(name=f"m{i}", provider="local", model_id=f"m{i}", is_online=True)
+                   for i in range(online)]
+        monkeypatch.setattr(module.subprocess, "run", no_programs)
+        router = module.Router()
+        monkeypatch.setattr(router.registry, "load", lambda: workers)
+        monkeypatch.setattr(router.registry, "verify_candidates", lambda found, **kwargs: found)
+        monkeypatch.setattr(router, "_vectors", {})
+
+        results = router.find_partners(["review code", "write docs"], top_k=3)
+        assert [r.route_mode for r in results] == [mode, mode]
+        if mode == "full":
+            assert [len(r.candidates) for r in results] == [3, 3]
+
+    def test_context_space_record(self):
+        from loom.finder.context_space import ContextSpace
+
+        space = ContextSpace()
+        before = len(space._buffer)
+        space.record([0.1, 0.2], "m0", success=True)
+        assert len(space._buffer) == before + 1
 
 
 class TestTools:
