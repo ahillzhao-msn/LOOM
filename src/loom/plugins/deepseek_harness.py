@@ -337,7 +337,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
  * Capabilities:
  *   - Native ctx.tools registration (loom_query, loom_solidify, loom_health, loom_flywheel, loom_relay)
  *   - In-process agent/pre-step RAG injection (<800ms budget, skips plugin-steered turns)
- *   - True idle-agent wakeup via per-agent long-poll (/relay poll) + agent.steer(...) on agent/created
+ *   - True idle-agent wakeup via per-agent blocking wake listener (/relay poll wake_only + ack) + agent.steer(...)
  *   - Deterministic /relay close cleanup on agent disposal and plugin reload
  */
 import {{ randomUUID }} from "node:crypto";
@@ -425,9 +425,22 @@ function formatRelayMessages(msgs) {{
     const sender = `${{m.from_host || "peer"}}:${{m.from_session || "?"}}`;
     const ws = m.from_workspace ? ` (${{m.from_workspace}})` : "";
     const topic = m.topic ? ` [${{m.topic}}]` : "";
-    lines.push(`- [${{ts}}] from ${{sender}}${{ws}}${{topic}}: ${{m.message || ""}}`);
+    const mid = m.msg_id ? ` #${{m.msg_id}}` : "";
+    lines.push(`- [${{ts}}]${{mid}} from ${{sender}}${{ws}}${{topic}}: ${{m.message || ""}}`);
   }}
   return lines.join("\\n");
+}}
+
+function formatWakePrompt(msgs) {{
+  const body = formatRelayMessages(msgs);
+  if (!body) return "";
+  const first = msgs[0] || {{}};
+  return (
+    body +
+    "\\n(Delivered by the LOOM relay while you were idle. To answer, call loom_relay with " +
+    `action=send, to=${{first.from_session || ""}}, reply_to=${{first.msg_id || ""}}. ` +
+    "Replies do not wake the peer unless you pass wake=true.)"
+  );
 }}
 
 function formatQueryResults(data) {{
@@ -640,7 +653,7 @@ function buildToolDefinitions(baseUrl) {{
       parameters: {{
         type: "object",
         properties: {{
-          action: {{ type: "string", enum: ["peers", "register", "send", "poll", "close"], default: "peers" }},
+          action: {{ type: "string", enum: ["peers", "register", "send", "poll", "ack", "close"], default: "peers" }},
           session_id: {{ type: "string" }},
           host: {{ type: "string" }},
           workspace: {{ type: "string" }},
@@ -648,6 +661,9 @@ function buildToolDefinitions(baseUrl) {{
           to: {{ type: "string", description: "Target session_id, host (antigravity, claude-code, hermes, deepseek-harness), workspace:<name>, or all." }},
           message: {{ type: "string" }},
           topic: {{ type: "string" }},
+          reply_to: {{ type: "string", description: "msg_id this send answers. Replies do not wake the recipient unless wake=true." }},
+          wake: {{ type: "boolean", description: "Whether the send may start a turn on an idle recipient (default: true for new messages, false for replies). Chains stop waking after 3 hops." }},
+          msg_ids: {{ type: "array", items: {{ type: "string" }}, description: "Message ids to confirm (for ack)." }},
           wait_s: {{ type: "number", default: 0 }},
         }},
       }},
@@ -719,6 +735,9 @@ export function apply(ctx, config = {{}}) {{
       1000,
       ac.signal,
     );
+    // Blocks on the hub until a wake-flagged message arrives (leased; acked only once steered).
+    const waiter = `${{HOST_NAME}}-watch-${{sid}}-${{Date.now().toString(36)}}`;
+    const seen = new Set();
     while (!ac.signal.aborted) {{
       const res = await httpPostJson(
         baseUrl,
@@ -729,6 +748,9 @@ export function apply(ctx, config = {{}}) {{
           host: HOST_NAME,
           workspace: ws,
           wait_s: relayWaitSec,
+          wake_only: true,
+          lease_s: 30,
+          waiter,
         }},
         (relayWaitSec + 5) * 1000,
         ac.signal,
@@ -738,18 +760,28 @@ export function apply(ctx, config = {{}}) {{
         await sleep(2000, ac.signal);
         continue;
       }}
-      if (res.status === "closed") break;
+      if (res.status === "closed" || res.status === "superseded") break;
       const msgs = res.messages || [];
-      if (msgs.length > 0) {{
-        const text = formatRelayMessages(msgs);
-        if (text) {{
-          try {{
-            // Native DSH Agent.steer wakes an idle driver AND steers a running driver at the next step.
-            agent.steer(makePluginMessage(text));
-          }} catch (err) {{
-            ctx.logger?.warn?.(`loom: failed to steer agent ${{sid}}: ${{String(err)}}`);
-          }}
+      if (msgs.length === 0) continue;
+      const fresh = msgs.filter((m) => !seen.has(m.msg_id));
+      let ok = true;
+      if (fresh.length > 0) {{
+        try {{
+          // Native DSH Agent.steer wakes an idle driver AND steers a running driver at the next step.
+          agent.steer(makePluginMessage(formatWakePrompt(fresh)));
+        }} catch (err) {{
+          ok = false;
+          ctx.logger?.warn?.(`loom: failed to steer agent ${{sid}}: ${{String(err)}}`);
         }}
+      }}
+      if (ok) {{
+        const ids = msgs.map((m) => String(m.msg_id));
+        for (const id of ids) seen.add(id);
+        if (seen.size > 512) seen.delete(seen.values().next().value);
+        await httpPostJson(baseUrl, "/relay", {{ action: "ack", session_id: sid, msg_ids: ids, consume: true }}, 2000);
+      }} else {{
+        // Unacked lease expires: the hub offers the messages again, then leaves them to pre-step.
+        await sleep(2000, ac.signal);
       }}
     }}
   }}
@@ -796,7 +828,8 @@ export function apply(ctx, config = {{}}) {{
         "/pre_llm_call",
         {{
           user_message: userText,
-          session_id: enableIdleWakeup ? "" : sid,
+          // Leased (wake) messages are hidden from this drain, so nothing is delivered twice.
+          session_id: sid,
           host: HOST_NAME,
           workspace: ws,
         }},
@@ -998,7 +1031,7 @@ export function apply(ctx, config = {{}}) {{
             f"and zero Python hook/MCP subprocess overhead, talking straight to `127.0.0.1:{spec.sidecar_port}`:\n\n"
             "- **Native Tools** (`ctx.tools.register`): `loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, `loom_relay`\n"
             "- **Turn-Start RAG** (`agent/pre-step`): in-process `/pre_llm_call` injection (<800ms budget)\n"
-            "- **True Idle Wakeup** (`agent/created` + `agent.steer`): long-poll `/relay` wakes idle agents and steers running agents in <1ms\n"
+            "- **True Idle Wakeup** (`agent/created` + `agent.steer`): a blocking `/relay` wake listener (leased, acked only after `agent.steer`) wakes idle agents and steers running ones the moment a peer message lands\n"
             "- **Clean Teardown** (`agent.ctx.effect` + `ctx.effect`): closes ephemeral relay sessions immediately on dispose\n"
             "- **Live Skill**: `~/.dsh/skills/loom-rag/SKILL.md` (auto-watched by `@deepseek-ai/dsh-skill-filesystem`)\n\n"
             "## Quick Install\n\n"

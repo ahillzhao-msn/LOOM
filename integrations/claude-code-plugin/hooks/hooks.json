@@ -1,5 +1,5 @@
 {
-  "description": "LOOM sidecar auto-register, passive RAG/relay injection, and ephemeral cleanup.",
+  "description": "LOOM sidecar auto-register, passive RAG/relay injection, idle wake-up on peer relay messages (asyncRewake), and ephemeral cleanup.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,12 @@
             "type": "command",
             "command": "\"python3\" \"${CLAUDE_PLUGIN_ROOT}/hooks/loom_hook.py\" SessionStart",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "\"python3\" \"${CLAUDE_PLUGIN_ROOT}/hooks/loom_hook.py\" RelayWait",
+            "asyncRewake": true,
+            "timeout": 3600
           }
         ]
       }
@@ -41,6 +47,12 @@
             "type": "command",
             "command": "\"python3\" \"${CLAUDE_PLUGIN_ROOT}/hooks/loom_hook.py\" Stop",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "\"python3\" \"${CLAUDE_PLUGIN_ROOT}/hooks/loom_hook.py\" RelayWait",
+            "asyncRewake": true,
+            "timeout": 3600
           }
         ]
       }

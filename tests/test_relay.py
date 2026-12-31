@@ -144,7 +144,9 @@ def test_claude_code_hook_lifecycle_with_live_relay_hub(monkeypatch):
         monkeypatch.setattr(hc, "sidecar_port", lambda: port)
 
         # 1. SessionStart registers Claude Code session under workspace GSI
-        assert hc.handle_claude_code_event("SessionStart", {"session_id": "cc-42", "cwd": "/tmp/GSI"}) is None
+        ss = hc.handle_claude_code_event("SessionStart", {"session_id": "cc-42", "cwd": "/tmp/GSI"})
+        # The session start note tells the agent its relay identity so peers can reply to it
+        assert "session_id=cc-42" in ss["hookSpecificOutput"]["additionalContext"]
         peers = hub.peers(host="claude-code")["peers"]
         assert len(peers) == 1 and peers[0]["session_id"] == "cc-42" and peers[0]["workspace"] == "GSI"
 
@@ -236,7 +238,8 @@ def test_antigravity_hook_lifecycle_with_live_relay_hub(monkeypatch):
         monkeypatch.setattr(hc, "sidecar_port", lambda: port)
 
         # 1. SessionStart registers Antigravity conversationId under workspace LOOM
-        assert hc.handle_antigravity_event("SessionStart", {"conversationId": "conv-99", "workspacePaths": ["C:/work/LOOM"]}) == {}
+        ag_ss = hc.handle_antigravity_event("SessionStart", {"conversationId": "conv-99", "workspacePaths": ["C:/work/LOOM"]})
+        assert "session_id=conv-99" in ag_ss["injectSteps"][0]["systemMessage"]["systemMessage"]
         peers = hub.peers(host="antigravity")["peers"]
         assert len(peers) == 1 and peers[0]["session_id"] == "conv-99" and peers[0]["workspace"] == "LOOM"
 
@@ -273,9 +276,9 @@ def test_antigravity_hook_lifecycle_with_live_relay_hub(monkeypatch):
         ) == {}
 
         # 5. DeepSeek Harness (dsh-hook) reuses Claude-Code dialect under host="deepseek-harness" without systemMessage warning
-        assert hc.handle_claude_code_event(
+        assert "session_id=dsh-7" in hc.handle_claude_code_event(
             "SessionStart", {"session_id": "dsh-7", "cwd": "/tmp/LOOM"}, host="deepseek-harness"
-        ) is None
+        )["hookSpecificOutput"]["additionalContext"]
         dsh_peers = hub.peers(host="deepseek-harness")["peers"]
         assert len(dsh_peers) == 1 and dsh_peers[0]["session_id"] == "dsh-7"
         hub.send(to="deepseek-harness", message="Steer DSH to check lint", from_session="cc-42", host="claude-code")

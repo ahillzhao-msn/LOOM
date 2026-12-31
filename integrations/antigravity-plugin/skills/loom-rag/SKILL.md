@@ -15,7 +15,7 @@ description: >-
 - `loom_solidify(insight, domain="GENERAL", title="", source="agent")`: Persist verified pure-English knowledge into ChromaDB.
 - `loom_health()`: Check sidecar readiness, total chunks, active embedding model, and auto-start the sidecar if idle-exited.
 - `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state (`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), or evaluate flywheel triggers (`trigger`).
-- `loom_relay(action="peers"|"register"|"send"|"poll"|"close")`: Ephemeral in-memory live messaging across active sessions and heterogeneous clients (Antigravity, Claude Code, Claude Desktop, DeepSeek Harness, Hermes) with zero disk retention.
+- `loom_relay(action="peers"|"register"|"send"|"poll"|"ack"|"close")`: Ephemeral in-memory live messaging across active sessions and heterogeneous clients (Antigravity, Claude Code, Claude Desktop, DeepSeek Harness, Hermes) with zero disk retention. A new message wakes an idle Hermes, Claude Code or DeepSeek Harness session; answer with `reply_to=<msg_id>` (replies do not wake the peer unless `wake=true`). Agent-to-agent chains stop waking after 3 hops.
 
 ## Active Domains
 

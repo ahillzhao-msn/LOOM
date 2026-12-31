@@ -14,8 +14,10 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
+from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _SIDECAR_DIR = Path.home() / ".loom" / "sidecar"
 _DEFAULT_PORT = 7790
@@ -24,6 +26,10 @@ _SOLIDIFY_TIMEOUT_S = 1.5
 _RELAY_TIMEOUT_S = 0.35
 _FAST_PING_S = 0.05
 _SPAWN_COOLDOWN_S = 60.0
+_WAKE_WAIT_S = 25.0
+_WAKE_LEASE_S = 30.0
+_REWAKE_BUDGET_S = 3300.0  # stays under the 3600s asyncRewake hook timeout
+RELAY_HEADER = "▎Ephemeral Peer Relay"
 
 _spawn_lock = threading.Lock()
 _last_spawn = 0.0
@@ -212,6 +218,181 @@ def register_relay_bg(
     threading.Thread(target=_run, daemon=True, name="loom-relay-reg").start()
 
 
+def relay_wait(
+    session_id: str,
+    *,
+    host: str,
+    workspace: str = "",
+    waiter: str = "",
+    wait_s: float = _WAKE_WAIT_S,
+    lease_s: float = _WAKE_LEASE_S,
+) -> dict[str, Any] | None:
+    """Block until a wake-flagged message reaches this session (leased; ack it after delivery)."""
+    return relay(
+        {
+            "action": "poll",
+            "session_id": session_id,
+            "host": host,
+            "workspace": workspace,
+            "wake_only": True,
+            "wait_s": wait_s,
+            "lease_s": lease_s,
+            "waiter": waiter,
+        },
+        timeout=wait_s + 5.0,
+        ping_timeout=0.3,
+    )
+
+
+def relay_ack(session_id: str, msg_ids: list[str], *, consume: bool = True) -> bool:
+    res = relay(
+        {"action": "ack", "session_id": session_id, "msg_ids": list(msg_ids), "consume": consume},
+        timeout=1.0,
+        ping_timeout=0.3,
+    )
+    return bool(res and res.get("status") == "ok")
+
+
+def format_wake_prompt(msgs: list[dict[str, Any]]) -> str:
+    """Relay messages as a turn of their own, with what the agent needs to answer them."""
+    body = _format_poll_messages(msgs)
+    if not body:
+        return ""
+    first = msgs[0]
+    return (
+        body
+        + "\n(Delivered by the LOOM relay while you were idle. To answer, call loom_relay with "
+        + f"action=send, to={first.get('from_session', '')}, reply_to={first.get('msg_id', '')}. "
+        + "Replies do not wake the peer unless you pass wake=true.)"
+    )
+
+
+class RelayWatcher(threading.Thread):
+    """One blocking wake listener per host session: no timers, no schedule.
+
+    ``deliver(text, msgs) -> bool`` must put the text in front of the agent (start a turn when
+    idle, queue it when busy). Only a True result acks; anything else lets the lease expire so the
+    hub offers the messages again, then hands them to piggyback delivery after a few attempts.
+    """
+
+    def __init__(
+        self,
+        session_id: str,
+        *,
+        host: str,
+        deliver: Callable[[str, list[dict[str, Any]]], bool],
+        workspace: str = "",
+        log: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(daemon=True, name=f"loom-relay-wake-{session_id[:12]}")
+        self.session_id = session_id
+        self.host = host
+        self.workspace = workspace
+        self._deliver = deliver
+        self._log = log or (lambda _m: None)
+        self._stop = threading.Event()
+        self._token = f"{host}-watch-{uuid.uuid4().hex[:8]}"
+        self._seen: OrderedDict[str, bool] = OrderedDict()
+        self.delivered = 0
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def run(self) -> None:
+        backoff = 1.0
+        while not self._stop.is_set():
+            res = relay_wait(self.session_id, host=self.host, workspace=self.workspace, waiter=self._token)
+            if self._stop.is_set():
+                return
+            if res is None:
+                if not sidecar_listening():
+                    ensure_sidecar_bg()
+                self._stop.wait(backoff)
+                backoff = min(backoff * 2, 30.0)
+                continue
+            backoff = 1.0
+            status = res.get("status")
+            if status == "superseded":
+                self._log(f"relay watcher {self.session_id} superseded")
+                return
+            if status == "closed":
+                self._stop.wait(1.0)
+                continue
+            msgs = res.get("messages") or []
+            if not msgs:
+                continue
+            fresh = [m for m in msgs if m.get("msg_id") not in self._seen]
+            ok = True
+            if fresh:
+                try:
+                    ok = bool(self._deliver(format_wake_prompt(fresh), fresh))
+                except Exception as e:  # noqa: BLE001
+                    self._log(f"relay deliver failed: {type(e).__name__}: {e}")
+                    ok = False
+            if ok:
+                ids = [str(m.get("msg_id")) for m in msgs]
+                for mid in ids:
+                    self._seen[mid] = True
+                while len(self._seen) > 512:
+                    self._seen.popitem(last=False)
+                relay_ack(self.session_id, ids, consume=True)
+                self.delivered += len(fresh)
+            else:
+                # Leave the lease to expire; the hub retries, then falls back to piggyback.
+                self._stop.wait(2.0)
+
+
+def claude_rewake(data: dict[str, Any], *, host: str = "claude-code", budget_s: float | None = None) -> int:
+    """Claude Code ``asyncRewake`` hook body: wait for a wake message, print it, exit 2.
+
+    Claude Code runs it in the background after SessionStart and every Stop, and an exit code
+    of 2 wakes the session (idle or not) with stderr as a system reminder. A newer waiter for
+    the same session supersedes this one, so at most one stays parked per session.
+    """
+    sid = str(data.get("session_id") or "").strip()
+    if not sid:
+        return 0
+    cwd = str(data.get("cwd") or "").strip()
+    ws = os.path.basename(os.path.normpath(cwd)) if cwd else ""
+    token = f"{host}-rewake-{uuid.uuid4().hex[:8]}"
+    budget = float(budget_s if budget_s is not None else os.environ.get("LOOM_REWAKE_S", _REWAKE_BUDGET_S))
+    deadline = time.monotonic() + budget
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 1.0:
+            return 0
+        res = relay_wait(sid, host=host, workspace=ws, waiter=token, wait_s=min(_WAKE_WAIT_S, remaining))
+        if res is None:
+            if not sidecar_listening():
+                ensure_sidecar_bg()
+            time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
+            continue
+        if res.get("status") in ("closed", "superseded", "error"):
+            return 0
+        msgs = res.get("messages") or []
+        if not msgs:
+            continue
+        text = format_wake_prompt(msgs)
+        try:
+            sys.stderr.write(text + "\n")
+            sys.stderr.flush()
+        except Exception:
+            return 0  # lease expires, the next waiter or a hook delivers it
+        relay_ack(sid, [str(m.get("msg_id")) for m in msgs], consume=True)
+        return 2
+
+
+def relay_identity_note(session_id: str, host: str) -> str:
+    return (
+        f"LOOM relay: this session is `{session_id}` (host {host}). Pass session_id={session_id} "
+        "to loom_relay so peers can reply to you; peer messages arrive automatically."
+    )
+
+
 def pre_llm_call(
     user_message: str,
     *,
@@ -258,13 +439,14 @@ def solidify(
 def _format_poll_messages(msgs: list[dict[str, Any]]) -> str:
     if not msgs:
         return ""
-    lines = ["▎Ephemeral Peer Relay (in-memory only, session-scoped):"]
+    lines = [f"{RELAY_HEADER} (in-memory only, session-scoped):"]
     for m in msgs:
         ts_str = time.strftime("%H:%M:%S", time.localtime(float(m.get("ts", time.time()))))
         sender = f"{m.get('from_host', 'peer')}:{m.get('from_session', '?')}"
         ws = f" ({m['from_workspace']})" if m.get("from_workspace") else ""
         topic = f" [{m['topic']}]" if m.get("topic") else ""
-        lines.append(f"- [{ts_str}] from {sender}{ws}{topic}: {m.get('message', '')}")
+        mid = f" #{m['msg_id']}" if m.get("msg_id") else ""
+        lines.append(f"- [{ts_str}]{mid} from {sender}{ws}{topic}: {m.get('message', '')}")
     return "\n".join(lines)
 
 
@@ -285,23 +467,27 @@ def handle_claude_code_event(
     ev = (event or data.get("hook_event_name") or "").strip()
 
     if ev == "SessionStart":
+        if not sid:
+            if not sidecar_listening():
+                spawn_sidecar()
+            return None
+        parts = [relay_identity_note(sid, host)]
         if not sidecar_listening():
             spawn_sidecar()
-            return None
-        if sid:
+        else:
             relay(
                 {"action": "register", "session_id": sid, "host": host, "workspace": ws},
                 timeout=0.4,
             )
             ctx, _ = poll_relay_context(sid, host=host, workspace=ws, timeout=0.3)
             if ctx:
-                return {
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart",
-                        "additionalContext": ctx,
-                    }
-                }
-        return None
+                parts.append(ctx)
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "\n\n".join(parts),
+            }
+        }
 
     if ev == "UserPromptSubmit":
         prompt = str(data.get("prompt") or data.get("user_prompt") or "").strip()
@@ -391,18 +577,22 @@ def handle_antigravity_event(event: str, data: dict[str, Any]) -> dict[str, Any]
     ev = (event or data.get("hookEventName") or "").strip()
 
     if ev == "SessionStart":
+        if not sid:
+            if not sidecar_listening():
+                spawn_sidecar()
+            return {}
+        parts = [relay_identity_note(sid, "antigravity")]
         if not sidecar_listening():
             spawn_sidecar()
-            return {}
-        if sid:
+        else:
             relay(
                 {"action": "register", "session_id": sid, "host": "antigravity", "workspace": ws},
                 timeout=0.4,
             )
             ctx, _ = poll_relay_context(sid, host="antigravity", workspace=ws, timeout=0.3)
             if ctx:
-                return {"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}
-        return {}
+                parts.append(ctx)
+        return {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(parts)}}]}
 
     if ev == "PreInvocation":
         inv_num = int(data.get("invocationNum", 0) or 0)
@@ -457,6 +647,11 @@ def handle_antigravity_event(event: str, data: dict[str, Any]) -> dict[str, Any]
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")  # hosts read hook output as UTF-8
+        except Exception:
+            pass
     if len(args) >= 2 and args[0] in ("claude-hook", "dsh-hook", "agy-hook"):
         mode, event = args[0], args[1]
         raw = ""
@@ -470,6 +665,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             data = {}
         payload = data if isinstance(data, dict) else {}
+        if event == "RelayWait" and mode in ("claude-hook", "dsh-hook"):
+            return claude_rewake(payload, host="claude-code" if mode == "claude-hook" else "deepseek-harness")
         if mode == "claude-hook":
             out = handle_claude_code_event(event, payload, host="claude-code")
         elif mode == "dsh-hook":

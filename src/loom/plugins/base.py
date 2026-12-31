@@ -143,9 +143,12 @@ class PluginSpec:
             '- `loom_flywheel(action="status")`: Inspect domain counts & E1-E5 event state '
             '(`status`), run KbAuditor (`audit`), rebuild domain centroids (`rebuild_centroids`), '
             'or evaluate flywheel triggers (`trigger`).\n'
-            '- `loom_relay(action="peers"|"register"|"send"|"poll"|"close")`: Ephemeral '
+            '- `loom_relay(action="peers"|"register"|"send"|"poll"|"ack"|"close")`: Ephemeral '
             "in-memory live messaging across active sessions and heterogeneous clients "
-            "(Antigravity, Claude Code, Claude Desktop, DeepSeek Harness, Hermes) with zero disk retention.\n\n"
+            "(Antigravity, Claude Code, Claude Desktop, DeepSeek Harness, Hermes) with zero disk retention. "
+            "A new message wakes an idle Hermes, Claude Code or DeepSeek Harness session; answer with "
+            "`reply_to=<msg_id>` (replies do not wake the peer unless `wake=true`). Agent-to-agent "
+            "chains stop waking after 3 hops.\n\n"
             "## Active Domains\n\n"
             f"- **Enterprise / SAP**: {ent}\n"
             f"- **Local Projects**: {proj}\n"
