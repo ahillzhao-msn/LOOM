@@ -15,8 +15,11 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from loom._winflags import NO_WINDOW
 from loom.plugins.base import (
@@ -40,6 +43,34 @@ from loom.plugins.base import (
 
 BUNDLE_PACKAGE = "loom-dsh-plugin"
 _LEGACY_BRIDGE_IDS = frozenset({"mcp-loom", "hooks-loom"})
+
+
+@dataclass(frozen=True)
+class _JsExpr:
+    """A `!!js` expression in a cordis patch: kept as text, evaluated only by DSH."""
+
+    source: str
+
+
+class _PatchLoader(yaml.SafeLoader):
+    """Reads cordis patches: YAML plus DSH's `!!js` tag."""
+
+
+class _PatchDumper(yaml.SafeDumper):
+    """Writes cordis patches: YAML plus DSH's `!!js` tag."""
+
+
+_JS_TAG = "tag:yaml.org,2002:js"
+_PatchLoader.add_constructor(_JS_TAG, lambda loader, node: _JsExpr(loader.construct_scalar(node)))
+_PatchDumper.add_representer(_JsExpr, lambda dumper, expr: dumper.represent_scalar(_JS_TAG, expr.source))
+
+
+def _load_patch(text: str) -> Any:
+    return yaml.load(text, Loader=_PatchLoader)
+
+
+def _dump_patch(data: Any) -> str:
+    return yaml.dump(data, Dumper=_PatchDumper, sort_keys=False, allow_unicode=True, default_flow_style=False)
 
 
 def _inserted_rows(data: Any) -> list[dict[str, Any]]:
@@ -123,8 +154,6 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
 
     def _bundle_files(self, spec: PluginSpec, runtime: RuntimeEnv) -> dict[str, str]:
         """Package files that make the plugin a DSH bundle, which DSH lists on its Plugins page."""
-        import yaml
-
         svg = spec.load_logo_svg(runtime.repo_root)
         package: dict[str, Any] = {
             "name": BUNDLE_PACKAGE,
@@ -148,7 +177,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         zh = "通过本机 LOOM 后台进程提供语义检索、知识沉淀和跨会话消息，并在每轮对话开始时自动注入相关知识。"
         files = {
             "package.json": json.dumps(package, indent=2, ensure_ascii=False) + "\n",
-            "cordis.patch.yml": yaml.safe_dump([{"insert": rows}], sort_keys=False, allow_unicode=True),
+            "cordis.patch.yml": _dump_patch([{"insert": rows}]),
         }
         for lang, title, text in (("en", spec.display_name, spec.description), ("zh", "LOOM 本地知识库", zh)):
             meta = {"meta": {"title": title, "description": text}}
@@ -180,8 +209,6 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
     @staticmethod
     def _other_loom_bundles(profile_dir: Path, row_id: str) -> list[str]:
         """Bundles of this profile that mount LOOM under another package name."""
-        import yaml
-
         def read_json(path: Path) -> Any:
             return json.loads(path.read_text(encoding="utf-8"))
 
@@ -197,7 +224,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
                 root = profile_dir / "node_modules" / name
                 patches = read_json(root / "package.json")["dsh"]["bundle"]["patch"]
                 for rel in [patches] if isinstance(patches, str) else patches:
-                    data = yaml.safe_load((root / rel).read_text(encoding="utf-8"))
+                    data = _load_patch((root / rel).read_text(encoding="utf-8"))
                     if any(row.get("id") == row_id for row in _inserted_rows(data)):
                         found.append(name)
                         break
@@ -235,14 +262,12 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
     @staticmethod
     def _edit_patch_text(raw: str, managed_ids: set[str], rows: list[dict[str, Any]], *, empty: bool) -> str:
         """Drop the managed rows and append `rows` line by line; every other line stays as it is."""
-        import yaml
-
         def row_id(node: yaml.Node) -> str | None:
             pairs = node.value if isinstance(node, yaml.MappingNode) else []
             return next((v.value for k, v in pairs if k.value == "id"), None)
 
         doomed: list[int] = []
-        root = yaml.compose(raw, Loader=yaml.SafeLoader)
+        root = yaml.compose(raw, Loader=_PatchLoader)
         for entry in root.value if isinstance(root, yaml.SequenceNode) else []:
             pairs = entry.value if isinstance(entry, yaml.MappingNode) else []
             items = next((v.value for k, v in pairs if k.value == "insert" and isinstance(v, yaml.SequenceNode)), [])
@@ -267,7 +292,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
         if rows or empty:
             if text and not text.endswith("\n"):
                 text += "\n"
-            text += yaml.safe_dump([{"insert": rows}] if rows else [], sort_keys=False, allow_unicode=True)
+            text += _dump_patch([{"insert": rows}] if rows else [])
         return text
 
     @classmethod
@@ -282,12 +307,10 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
 
         The file belongs to the user: it is not written when nothing changes, and comments are kept.
         """
-        import yaml
-
         patch_path.parent.mkdir(parents=True, exist_ok=True)
         # Bytes, so that the user's line endings survive.
         raw = patch_path.read_bytes().decode("utf-8") if patch_path.exists() else ""
-        data = yaml.safe_load(raw) if raw.strip() else []
+        data = _load_patch(raw) if raw.strip() else []
         if not isinstance(data, list):
             data = []
 
@@ -308,7 +331,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
 
         try:
             updated = cls._edit_patch_text(raw, managed_ids, rows, empty=not entries)
-            edited = yaml.safe_load(updated) == expected
+            edited = _load_patch(updated) == expected
         except yaml.YAMLError:
             edited = False
         if not edited:
@@ -316,7 +339,7 @@ class DeepSeekHarnessPluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAd
             updated = (
                 "# Cordis profile patch layer (native LOOM plugin: id=loom).\n"
                 "# Preserves all non-LOOM entries; live-reloaded when patchReload: live.\n"
-            ) + yaml.safe_dump(expected, sort_keys=False, allow_unicode=True, default_flow_style=False)
+            ) + _dump_patch(expected)
         if backup and patch_path.exists():
             bak = patch_path.with_suffix(patch_path.suffix + ".bak-pre-loom")
             if not bak.exists():
@@ -830,8 +853,6 @@ export function apply(ctx, config = {{}}) {{
     def render_bundle(
         self, spec: PluginSpec, runtime: RuntimeEnv, *, portable: bool = False
     ) -> dict[str, str]:
-        import yaml
-
         patch_rows = self._build_patch_rows(spec)
         patch_yaml = (
             "# Merge into ~/.dsh/profiles/<profile>/cordis.patch.yml\n"
@@ -923,8 +944,6 @@ export function apply(ctx, config = {{}}) {{
         )
 
     def verify(self, spec: PluginSpec, runtime: RuntimeEnv) -> VerifyReport:
-        import yaml
-
         dsh_home = self.detect_dsh_home(runtime)
         if dsh_home is None:
             return VerifyReport(
@@ -964,7 +983,7 @@ export function apply(ctx, config = {{}}) {{
         patch_files = self._profile_patch_files(dsh_home)
         for pf in patch_files:
             try:
-                parsed = yaml.safe_load(pf.read_text(encoding="utf-8")) or []
+                parsed = _load_patch(pf.read_text(encoding="utf-8")) or []
                 by_id = {row.get("id"): row for row in _inserted_rows(parsed)}
                 others = self._other_loom_bundles(pf.parent, spec.name)
                 if others:
