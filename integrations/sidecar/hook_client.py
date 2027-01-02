@@ -6,6 +6,7 @@ single-instance LOOM sidecar on 127.0.0.1:7790.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import socket
@@ -226,15 +227,19 @@ def relay_wait(
     waiter: str = "",
     wait_s: float = _WAKE_WAIT_S,
     lease_s: float = _WAKE_LEASE_S,
+    wake_only: bool = True,
 ) -> dict[str, Any] | None:
-    """Block until a wake-flagged message reaches this session (leased; ack it after delivery)."""
+    """Block until a message reaches this session (leased; ack it after delivery).
+
+    ``wake_only``: only wake-flagged ones. Otherwise any, for an inbox that no hook drains.
+    """
     return relay(
         {
             "action": "poll",
             "session_id": session_id,
             "host": host,
             "workspace": workspace,
-            "wake_only": True,
+            "wake_only": wake_only,
             "wait_s": wait_s,
             "lease_s": lease_s,
             "waiter": waiter,
@@ -358,32 +363,62 @@ def claude_rewake(data: dict[str, Any], *, host: str = "claude-code", budget_s: 
         return 0
     cwd = str(data.get("cwd") or "").strip()
     ws = os.path.basename(os.path.normpath(cwd)) if cwd else ""
-    token = f"{host}-rewake-{uuid.uuid4().hex[:8]}"
     budget = float(budget_s if budget_s is not None else os.environ.get("LOOM_REWAKE_S", _REWAKE_BUDGET_S))
-    deadline = time.monotonic() + budget
+    return 2 if _wait_and_write(sid, sys.stderr, host=host, workspace=ws, budget_s=budget) == "delivered" else 0
+
+
+def _wait_and_write(
+    sid: str, out: Any, *, host: str, workspace: str, budget_s: float, wake_only: bool = True
+) -> str:
+    """Block for the next message, write it, ack it. "delivered", or why not: "timeout", "superseded", "closed",
+    "error"."""
+    token = f"{host}-rewake-{uuid.uuid4().hex[:8]}"
+    deadline = time.monotonic() + budget_s
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 1.0:
-            return 0
-        res = relay_wait(sid, host=host, workspace=ws, waiter=token, wait_s=min(_WAKE_WAIT_S, remaining))
+            return "timeout"
+        res = relay_wait(
+            sid, host=host, workspace=workspace, waiter=token, wait_s=min(_WAKE_WAIT_S, remaining), wake_only=wake_only
+        )
         if res is None:
             if not sidecar_listening():
                 ensure_sidecar_bg()
             time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
             continue
         if res.get("status") in ("closed", "superseded", "error"):
-            return 0
+            return str(res["status"])
         msgs = res.get("messages") or []
         if not msgs:
             continue
-        text = format_wake_prompt(msgs)
         try:
-            sys.stderr.write(text + "\n")
-            sys.stderr.flush()
+            out.write(format_wake_prompt(msgs) + "\n")
+            out.flush()
         except Exception:
-            return 0  # lease expires, the next waiter or a hook delivers it
+            return "error"  # lease expires, the next waiter or a hook delivers it
         relay_ack(sid, [str(m.get("msg_id")) for m in msgs], consume=True)
-        return 2
+        return "delivered"
+
+
+def agy_wait(args: list[str]) -> int:
+    """``agy-wait --session ID [--budget S]``: one blocking wait, for a background task of Antigravity.
+
+    Its hooks are synchronous, so none of them can wait for a message without blocking the agent; the end of a
+    background task is what wakes it. Takes any message, replies too: no hook drains an inbox with a name of its own.
+    The message goes to stdout. Exit code 0: delivered; 3: none within the budget; 4: a newer waiter took over, or
+    the session was closed.
+    """
+    parser = argparse.ArgumentParser(prog="hook_client.py agy-wait", description=agy_wait.__doc__)
+    parser.add_argument("--session", required=True, help="inbox to wait on, e.g. agy-reviewer")
+    parser.add_argument("--budget", type=float, default=1800.0, help="seconds to wait at most (default 1800)")
+    parser.add_argument("--workspace", default="")
+    ask = parser.parse_args(args)
+    end = _wait_and_write(
+        ask.session.strip(), sys.stdout, host="antigravity", workspace=ask.workspace, budget_s=ask.budget, wake_only=False
+    )
+    if end != "delivered":
+        sys.stdout.write(f"no message: {end}\n")
+    return {"delivered": 0, "timeout": 3}.get(end, 4)
 
 
 def relay_identity_note(session_id: str, host: str) -> str:
@@ -652,6 +687,8 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")  # hosts read hook output as UTF-8
         except Exception:
             pass
+    if args and args[0] == "agy-wait":
+        return agy_wait(args[1:])
     if len(args) >= 2 and args[0] in ("claude-hook", "dsh-hook", "agy-hook"):
         mode, event = args[0], args[1]
         raw = ""

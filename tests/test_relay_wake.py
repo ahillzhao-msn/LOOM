@@ -318,3 +318,42 @@ def test_claude_code_async_rewake_hook_process_exits_2_on_peer_message(tmp_path:
     # The reply is delivered with the next prompt (piggyback), the woken one is not repeated
     ctx = post("/pre_llm_call", {"user_message": "next", "session_id": "cc-9", "host": "claude-code"})["context"]
     assert "fyi" in ctx and "Hermes needs a review" not in ctx
+
+
+def test_antigravity_wait_command_prints_the_next_message_once(live_sidecar):
+    home, _port, post = live_sidecar
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+    client = str(home / ".loom" / "sidecar" / "hook_client.py")
+
+    def start(budget: float = 30) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, client, "agy-wait", "--session", "agy-r", "--budget", str(budget)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+    def wait_parked() -> None:
+        deadline = time.monotonic() + 5
+        while not any(p["wakeable"] for p in post("/relay", {"action": "peers", "host": "antigravity"})["peers"]):
+            assert time.monotonic() < deadline, "agy-wait never parked"
+            time.sleep(0.05)
+
+    first = start()
+    wait_parked()
+    t0 = time.perf_counter()
+    # a reply carries no wake flag, and no hook drains this inbox: it has to arrive all the same
+    post("/relay", {"action": "send", "to": "agy-r", "message": "r\u00e9ponse", "from_session": "cc-1", "reply_to": "x"})
+    assert first.wait(5) == 0
+    print(f"\nagy-wait latency with the end of the process: {(time.perf_counter() - t0) * 1000:.0f} ms")
+    assert "r\u00e9ponse" in first.stdout.read().decode("utf-8")
+
+    late = start(budget=2)  # delivered and acked: not offered again
+    assert late.wait(10) == 3 and b"no message: timeout" in late.stdout.read()
+
+    post("/relay", {"action": "send", "to": "agy-r", "message": "came before", "from_session": "cc-1"})
+    early = start()
+    assert early.wait(10) == 0 and b"came before" in early.stdout.read()
+
+    old = start()
+    wait_parked()
+    new = start()
+    assert old.wait(10) == 4
+    new.kill()
+    new.wait(5)
