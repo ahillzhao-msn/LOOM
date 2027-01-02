@@ -60,11 +60,11 @@ def test_registry_and_shared_inheritance():
             if adapter.platform_id in ("hermes", "claude-code"):
                 assert adapter.supports_compaction_hooks is True
             if adapter.platform_id == "deepseek-harness":
-                assert adapter.supports_idle_wakeup is True
-                assert CAP_IDLE_WAKEUP in adapter.capabilities
                 assert CAP_NATIVE_PLUGIN in adapter.capabilities
-            else:
-                assert adapter.supports_idle_wakeup is False
+            # Hosts with a way to start a turn on an idle session get event-driven relay wake-up
+            wakes = adapter.platform_id in ("deepseek-harness", "hermes", "claude-code")
+            assert adapter.supports_idle_wakeup is wakes
+            assert (CAP_IDLE_WAKEUP in adapter.capabilities) is wakes
         else:
             assert adapter.supports_hooks is False
             assert adapter.supports_auto_relay is False
@@ -102,6 +102,14 @@ def test_antigravity_and_claude_code_share_canonical_skill(tmp_path: Path):
         "PreCompact",
         "SessionEnd",
     }
+    # SessionStart and Stop park a background asyncRewake waiter; nothing else does
+    for ev, groups in cc_hooks.items():
+        rewake = [h for h in groups[0]["hooks"] if h.get("asyncRewake")]
+        if ev in ("SessionStart", "Stop"):
+            assert len(rewake) == 1 and rewake[0]["command"].endswith(" RelayWait")
+            assert rewake[0]["timeout"] == 3600
+        else:
+            assert rewake == []
 
     cd = ClaudeDesktopPluginAdapter().render_bundle(spec, runtime, portable=True)
     tool_names = [t["name"] for t in json.loads(cd["manifest.json"])["tools"]]
@@ -180,6 +188,9 @@ def test_install_and_verify_all_platforms_isolated(tmp_path: Path, monkeypatch):
     assert "# keep sibling" in cfg_text
     assert "  other:\n    command: echo\n" in cfg_text
     assert "mcp_server.py" not in cfg_text and "  loom:" not in cfg_text
+    # Relay wake-up needs Hermes's injection grant, written in place next to the existing keys
+    assert "plugins:\n  entries:\n    loom-hooks:\n      allow_gateway_injection: true\n  enabled:\n" in cfg_text
+    assert hermes_cfg.with_suffix(".yaml.bak-pre-loom-wake").exists()
     # Verify DeepSeek Harness Cordis patch preserved sibling rows, migrated legacy bridge rows,
     # removed stale hooks/ dir, created backup, and is idempotent
     assert dsh_patch.with_suffix(".yml.bak-pre-loom").exists()
@@ -272,6 +283,8 @@ def test_deepseek_harness_cordis_plugin_runtime_idle_wakeup(tmp_path: Path):
         "pre_llm_calls": [],
         "closed_sessions": [],
         "registered_sessions": [],
+        "poll_payloads": [],
+        "acks": [],
     }
     lock = threading.Lock()
 
@@ -322,7 +335,12 @@ def test_deepseek_harness_cordis_plugin_runtime_idle_wakeup(tmp_path: Path):
                         state["closed_sessions"].append(sid)  # type: ignore[union-attr]
                         self._send_json({"status": "ok", "closed": True})
                         return
+                    if act == "ack":
+                        state["acks"].append(payload)  # type: ignore[union-attr]
+                        self._send_json({"status": "ok", "acked": len(payload.get("msg_ids") or [])})
+                        return
                     if act == "poll":
+                        state["poll_payloads"].append(payload)  # type: ignore[union-attr]
                         state["poll_count"] = int(state["poll_count"]) + 1  # type: ignore[arg-type]
                         if state["poll_count"] == 1:
                             self._send_json({
@@ -333,6 +351,7 @@ def test_deepseek_harness_cordis_plugin_runtime_idle_wakeup(tmp_path: Path):
                                     "from_workspace": "LOOM",
                                     "topic": "audit",
                                     "message": "Wake up idle DSH agent!",
+                                    "msg_id": "m-dsh-1",
                                     "ts": 1700000000,
                                 }],
                             })
@@ -403,6 +422,7 @@ assert.equal(steered.length, 1);
 assert.equal(steered[0].source.kind, "loom");
 assert.equal(steered[0].source.form, "notice");
 assert.match(steered[0].content[0].text, /Wake up idle DSH agent!/);
+assert.match(steered[0].content[0].text, /reply_to=m-dsh-1/);
 
 // 3. agent/pre-step skips plugin-steered messages, injects RAG on human user messages
 const preStep = handlers.get("agent/pre-step");
@@ -446,7 +466,14 @@ await new Promise((r) => setTimeout(r, 150));
     assert "dsh-session-42" in state["registered_sessions"]  # type: ignore[operator]
     assert "dsh-session-42" in state["closed_sessions"]  # type: ignore[operator]
     assert len(state["pre_llm_calls"]) == 1  # type: ignore[arg-type]
-    assert state["pre_llm_calls"][0]["session_id"] == ""  # type: ignore[index]
+    # pre-step drains non-wake messages for this agent; leased wake messages are hidden from it
+    assert state["pre_llm_calls"][0]["session_id"] == "dsh-session-42"  # type: ignore[index]
+    first_poll = state["poll_payloads"][0]  # type: ignore[index]
+    assert first_poll["wake_only"] is True and first_poll["lease_s"] == 30 and first_poll["waiter"]
+    # The steered message is acked (consumed) only after agent.steer succeeded
+    assert state["acks"] == [  # type: ignore[comparison-overlap]
+        {"action": "ack", "session_id": "dsh-session-42", "msg_ids": ["m-dsh-1"], "consume": True}
+    ]
 
 
 @pytest.mark.parametrize("has_config", [True, False])

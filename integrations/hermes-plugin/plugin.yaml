@@ -9,6 +9,7 @@ description: >
     post_tool_call   -> 6-condition new-tool filter -> HTTP /solidify
     post_llm_call    -> lightweight YiCeNet flywheel reward signal
     post_api_request -> accumulate per-session token usage
+    relay listener   -> peer messages wake an idle session (ctx.inject_message)
 author: LOOM Contributors
 provides_tools:
   - loom_query

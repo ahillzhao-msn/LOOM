@@ -25,7 +25,7 @@ _THIS_DIR = str(Path(__file__).resolve().parent)
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
-from relay import RelayHub  # noqa: E402
+from relay import RELAY_HEADER, RelayHub  # noqa: E402
 
 RELAY = RelayHub()
 
@@ -205,13 +205,14 @@ def _format_relay_messages(sid: str, host: str, workspace: str) -> str:
     msgs = res.get("messages") or []
     if not msgs:
         return ""
-    lines = ["▎Ephemeral Peer Relay (in-memory only, session-scoped):"]
+    lines = [f"{RELAY_HEADER} (in-memory only, session-scoped):"]
     for m in msgs:
         ts_str = time.strftime("%H:%M:%S", time.localtime(float(m.get("ts", time.time()))))
         sender = f"{m.get('from_host', 'peer')}:{m.get('from_session', '?')}"
         ws = f" ({m['from_workspace']})" if m.get("from_workspace") else ""
         topic = f" [{m['topic']}]" if m.get("topic") else ""
-        lines.append(f"- [{ts_str}] from {sender}{ws}{topic}: {m.get('message', '')}")
+        mid = f" #{m['msg_id']}" if m.get("msg_id") else ""
+        lines.append(f"- [{ts_str}]{mid} from {sender}{ws}{topic}: {m.get('message', '')}")
     return "\n".join(lines)
 
 
@@ -222,6 +223,9 @@ def pre_llm_call(p: dict) -> dict:
     workspace = (p.get("workspace") or "").strip()
     if not msg:
         return {"context": None, "skipped": "empty"}
+    if sid and not msg.lstrip().startswith(RELAY_HEADER):
+        # A human turn (not a relay-injected one) restarts the agent-to-agent hop chain.
+        RELAY.note_user_turn(sid)
     relay_ctx = _format_relay_messages(sid, host, workspace)
     if not STATE["ready"]:
         return {"context": relay_ctx or None, "skipped": "warming" if not relay_ctx else None}
@@ -261,6 +265,14 @@ def pre_llm_call(p: dict) -> dict:
     return {"context": ctx, "skipped": None, "ms": ms}
 
 
+def _as_bool(value, default: bool | None = None) -> bool | None:
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def handle_relay(p: dict) -> dict:
     """Ephemeral in-memory cross-session / cross-host conversation relay."""
     t = time.perf_counter()
@@ -274,6 +286,7 @@ def handle_relay(p: dict) -> dict:
     elif action == "peers":
         out = RELAY.peers(host=host, workspace=workspace)
     elif action == "send":
+        hop = p.get("hop")
         out = RELAY.send(
             to=str(p.get("to") or ""),
             message=str(p.get("message") or ""),
@@ -281,8 +294,13 @@ def handle_relay(p: dict) -> dict:
             host=host,
             workspace=workspace,
             topic=str(p.get("topic") or ""),
+            reply_to=str(p.get("reply_to") or ""),
+            wake=_as_bool(p.get("wake")),
+            hop=int(hop) if hop not in (None, "") else None,
+            msg_id=str(p.get("msg_id") or ""),
         )
     elif action == "poll":
+        lease = p.get("lease_s")
         out = RELAY.poll(
             sid,
             host=host,
@@ -290,8 +308,16 @@ def handle_relay(p: dict) -> dict:
             role=role,
             wait_s=float(p.get("wait_s") or 0.0),
             limit=int(p.get("limit") or 20),
-            mark_read=bool(p.get("mark_read", True)),
+            mark_read=bool(_as_bool(p.get("mark_read"), True)),
+            wake_only=bool(_as_bool(p.get("wake_only"), False)),
+            lease_s=float(lease) if lease not in (None, "") else None,
+            waiter=str(p.get("waiter") or ""),
         )
+    elif action == "ack":
+        ids = p.get("msg_ids") or p.get("msg_id") or []
+        if isinstance(ids, str):
+            ids = [x for x in ids.replace(",", " ").split() if x]
+        out = RELAY.ack(sid, list(ids), consume=bool(_as_bool(p.get("consume"), True)))
     elif action == "close":
         out = RELAY.close(sid)
     else:
@@ -541,6 +567,7 @@ class H(BaseHTTPRequestHandler):
                 "requests": STATE["requests"],
                 "entries": STATE["entries"],
                 "relay_sessions": RELAY.active_count(),
+                "relay_waiting": RELAY.waiting_count(),
                 "model": STATE["model"],
                 "endpoints": ["/health", "/pre_llm_call", "/query", "/solidify", "/flywheel", "/relay"],
                 "error": STATE["error"],
@@ -616,6 +643,10 @@ class H(BaseHTTPRequestHandler):
 def _idle_watchdog() -> None:
     while True:
         time.sleep(30)
+        if RELAY.waiting_count() > 0:
+            # A host is parked on a wake listener: exiting would drop every relay session.
+            STATE["last"] = time.monotonic()
+            continue
         if time.monotonic() - STATE["last"] >= float(CFG["idle_exit_s"]):
             log("idle timeout, exiting")
             for f in ("port", "pid"):

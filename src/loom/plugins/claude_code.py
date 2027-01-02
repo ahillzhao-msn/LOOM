@@ -10,6 +10,7 @@ from loom.plugins.base import (
     CAP_CLI_VALIDATE,
     CAP_COMPACTION_HOOKS,
     CAP_HOOKS,
+    CAP_IDLE_WAKEUP,
     CAP_MARKETPLACE,
     CAP_MCP,
     CAP_MIDTURN_RELAY,
@@ -32,7 +33,14 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
     Supports both:
       1. Direct user-local plugin installation at ~/.claude/skills/loom/ (auto-loaded as loom@skills-dir),
       2. Portable marketplace-ready layout (.claude-plugin/plugin.json + marketplace.json) in the LOOM repo.
+
+    Idle wake-up: SessionStart and Stop also start an ``asyncRewake`` background hook
+    (``loom_hook.py RelayWait``) that blocks on the relay hub and exits 2 with the peer
+    message on stderr, which Claude Code turns into a turn on the idle session.
     """
+
+    REWAKE_EVENTS = ("SessionStart", "Stop")
+    REWAKE_TIMEOUT_S = 3600
 
     platform_id = "claude-code"
     display_name = "Claude Code"
@@ -45,6 +53,7 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
         CAP_RELAY_AUTO,
         CAP_MIDTURN_RELAY,
         CAP_COMPACTION_HOOKS,
+        CAP_IDLE_WAKEUP,
         CAP_MARKETPLACE,
         CAP_CLI_VALIDATE,
     })
@@ -159,10 +168,20 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
                     elif rel == "hooks/hooks.json":
                         hooks_map = data.get("hooks") or {}
                         missing = [ev for ev in self.hook_events() if ev not in hooks_map]
+                        no_wake = [
+                            ev for ev in self.REWAKE_EVENTS
+                            if not any(
+                                h.get("asyncRewake") and "RelayWait" in str(h.get("command", ""))
+                                for group in hooks_map.get(ev) or []
+                                for h in group.get("hooks") or []
+                            )
+                        ]
                         if missing:
                             errors.append(f"hooks/hooks.json missing events: {', '.join(missing)}")
+                        elif no_wake:
+                            errors.append(f"hooks/hooks.json lacks the asyncRewake relay hook on: {', '.join(no_wake)}")
                         else:
-                            checks.append("OK hooks/hooks.json")
+                            checks.append("OK hooks/hooks.json (incl. asyncRewake relay wake-up)")
                     else:
                         checks.append(f"OK {rel}")
                 except Exception as exc:
@@ -185,22 +204,23 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
 
     def _build_hooks_manifest(self, runtime: RuntimeEnv, *, portable: bool = False) -> dict:
         py_cmd = self.hook_python_cmd(runtime, portable=portable)
-        hooks_map = {
-            ev: [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f'"{py_cmd}" "${{CLAUDE_PLUGIN_ROOT}}/hooks/loom_hook.py" {ev}',
-                            "timeout": 5,
-                        }
-                    ]
-                }
-            ]
-            for ev in self.hook_events()
-        }
+        script = f'"{py_cmd}" "${{CLAUDE_PLUGIN_ROOT}}/hooks/loom_hook.py"'
+        hooks_map: dict[str, list] = {}
+        for ev in self.hook_events():
+            hooks = [{"type": "command", "command": f"{script} {ev}", "timeout": 5}]
+            if ev in self.REWAKE_EVENTS:
+                hooks.append({
+                    "type": "command",
+                    "command": f"{script} RelayWait",
+                    "asyncRewake": True,
+                    "timeout": self.REWAKE_TIMEOUT_S,
+                })
+            hooks_map[ev] = [{"hooks": hooks}]
         return {
-            "description": "LOOM sidecar auto-register, passive RAG/relay injection, and ephemeral cleanup.",
+            "description": (
+                "LOOM sidecar auto-register, passive RAG/relay injection, idle wake-up on peer "
+                "relay messages (asyncRewake), and ephemeral cleanup."
+            ),
             "hooks": hooks_map,
         }
 
@@ -212,7 +232,9 @@ class ClaudeCodePluginAdapter(SidecarHookMixin, McpStdioMixin, HostPluginAdapter
             f"local RAG & ephemeral relay sidecar on `127.0.0.1:{spec.sidecar_port}`, exposing "
             "`loom_query`, `loom_solidify`, `loom_health`, `loom_flywheel`, and `loom_relay` "
             "over stdio MCP alongside native lifecycle hooks (`SessionStart`, `UserPromptSubmit`, "
-            "`PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) and the `loom-rag` skill. It shares one ONNX `multilingual-e5-small` model "
+            "`PostToolUse`, `Stop`, `PreCompact`, `SessionEnd`) and the `loom-rag` skill. A background "
+            "`asyncRewake` hook after `SessionStart` and `Stop` wakes an idle session the moment a peer "
+            "relay message arrives (no polling schedule, no `--channels` flag). It shares one ONNX `multilingual-e5-small` model "
             "and one ChromaDB handle across Hermes, Antigravity, Claude Code, and Claude Desktop with "
             "zero HNSW lock conflicts.\n\n"
             "## Install\n\n"

@@ -134,25 +134,30 @@ TOOLS = [
         "name": "loom_relay",
         "description": (
             "Ephemeral in-memory cross-session / cross-host live messaging across local AI clients "
-            "(Antigravity, Claude Code, Claude Desktop, Hermes). Zero disk history: disappears when "
-            "sessions close or expire; does NOT write to ChromaDB or the knowledge flywheel."
+            "(Antigravity, Claude Code, Claude Desktop, Hermes, DeepSeek Harness). Messages to a host "
+            "that can be woken (Hermes, Claude Code, DeepSeek Harness) start a turn there even when it "
+            "is idle; others receive them at their next turn or tool call. Zero disk history: "
+            "disappears when sessions close or expire; does NOT write to ChromaDB or the knowledge flywheel."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["peers", "register", "send", "poll", "close"],
-                    "description": "Relay action: list active peers, register session, send message, poll inbox, or close session.",
+                    "enum": ["peers", "register", "send", "poll", "ack", "close"],
+                    "description": (
+                        "Relay action: list active peers, register session, send message, poll inbox, "
+                        "ack leased messages, or close session."
+                    ),
                     "default": "peers",
                 },
                 "session_id": {
                     "type": "string",
-                    "description": "Optional session identifier (defaults to this MCP process session ID).",
+                    "description": "Your relay session identifier (use the one your session start note gives).",
                 },
                 "host": {
                     "type": "string",
-                    "description": "Caller host label, e.g. antigravity, claude-code, claude-desktop, hermes.",
+                    "description": "Caller host label, e.g. antigravity, claude-code, claude-desktop, hermes, deepseek-harness.",
                 },
                 "workspace": {
                     "type": "string",
@@ -174,9 +179,25 @@ TOOLS = [
                     "type": "string",
                     "description": "Optional short subject tag (for send).",
                 },
+                "reply_to": {
+                    "type": "string",
+                    "description": "msg_id this send answers. Replies do not wake the recipient unless wake=true.",
+                },
+                "wake": {
+                    "type": "boolean",
+                    "description": (
+                        "Whether the send may start a turn on an idle recipient (default: true for new "
+                        "messages, false for replies). Agent-to-agent chains stop waking after 3 hops."
+                    ),
+                },
+                "msg_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Message ids to confirm (for ack).",
+                },
                 "wait_s": {
                     "type": "number",
-                    "description": "Optional long-poll wait in seconds (0..20, default 0) for poll.",
+                    "description": "Optional long-poll wait in seconds (0..25, default 0) for poll.",
                     "default": 0,
                 },
             },
@@ -336,7 +357,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
                 payload["from_session"] = sid
             if act in ("register", "send", "poll") and not payload.get("host"):
                 payload["host"] = _DEFAULT_HOST
-            if act in ("register", "send", "poll"):
+            if act in ("register", "send", "poll", "ack"):
                 _RELAY_SESSIONS_USED.add(sid)
             elif act == "close":
                 _RELAY_SESSIONS_USED.discard(sid)

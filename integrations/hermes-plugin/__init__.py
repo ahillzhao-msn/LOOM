@@ -10,6 +10,11 @@ Design invariants:
   - register() is strictly side-effect free (no network or process spawn).
   - pre_llm_call enforces a hard 0.8s budget and degrades cleanly to None.
   - post_tool_call solidifies newly created tools over HTTP POST /solidify.
+  - Peer relay messages wake an idle session: one blocking listener per session hands
+    them to ctx.inject_message (a busy session queues them; nothing is interrupted).
+    Needs plugins.entries.loom-hooks.allow_gateway_injection: true in config.yaml.
+  - on_session_end fires at every turn end in Hermes, so it never closes the relay
+    session; on_session_finalize does.
 """
 from __future__ import annotations
 
@@ -32,6 +37,12 @@ _YICENET_BUFFER = str(Path.home() / "YiCeNet" / "data" / "flywheel_buffer.jsonl"
 
 _session_usage: dict[str, dict[str, float]] = {}
 _pre_tool_state: dict[str, dict[str, Any]] = {}
+
+_CTX: Any = None
+_watchers: dict[str, Any] = {}
+_session_keys: dict[str, str] = {}
+_watch_lock = threading.Lock()
+_inject_warned = False
 
 
 # ── Shared Hook Client Delegate (~/.loom/sidecar/hook_client.py) ─────────────
@@ -67,6 +78,93 @@ def _sidecar_solidify(insight: str, domain: str = "toolkit", source: str = "loom
     except Exception as e:
         logger.warning("loom sidecar solidify failed: %s: %s", type(e).__name__, e)
         return False
+
+
+# ── Relay wake-up (event-driven, no polling schedule) ───────────────────────
+
+
+def _bound_session_key() -> str:
+    """The durable session_key bound to the calling hook's context ("" outside one)."""
+    try:
+        from gateway.session_context import bound_session_key
+
+        return str(bound_session_key() or "")
+    except Exception:
+        return ""
+
+
+def _remember_session_key(sid: str) -> None:
+    key = _bound_session_key()
+    if sid and key:
+        _session_keys[sid] = key
+
+
+def _inject(sid: str, text: str) -> bool:
+    """Hand a relay message to Hermes as a user turn (queued when the session is busy)."""
+    global _inject_warned
+    ctx = _CTX
+    if ctx is None or not hasattr(ctx, "inject_message"):
+        return False
+    key = _session_keys.get(sid)
+    if not key:
+        return False
+    try:
+        ok = bool(ctx.inject_message(text, role="user", session_key=key))
+    except Exception as e:
+        logger.warning("loom-hooks: inject_message failed: %s: %s", type(e).__name__, e)
+        ok = False
+    if not ok and not _inject_warned:
+        _inject_warned = True
+        logger.warning(
+            "loom-hooks: Hermes refused a relay wake-up for %s; peer messages wait for the next "
+            "turn. Grant plugins.entries.loom-hooks.allow_gateway_injection: true to enable it.",
+            sid,
+        )
+    return ok
+
+
+_MAX_WATCHERS = 32
+
+
+def _in_delegated_child() -> bool:
+    try:
+        return bool(_CTX.in_delegated_child())
+    except Exception:
+        return False
+
+
+def _ensure_watcher(sid: str, ws: str = "") -> None:
+    # Only sessions with a durable session_key can be woken: a key-less injection could land
+    # in a different chat, and delegated children are never woken from outside.
+    if not sid or _CTX is None or not _session_keys.get(sid) or _in_delegated_child():
+        return
+    with _watch_lock:
+        cur = _watchers.get(sid)
+        if cur is not None and cur.is_alive() and not cur.stopped:
+            return
+        while len(_watchers) >= _MAX_WATCHERS:
+            _watchers.pop(next(iter(_watchers))).stop()
+        try:
+            watcher = _hc().RelayWatcher(
+                sid,
+                host="hermes",
+                workspace=ws,
+                deliver=lambda text, _msgs: _inject(sid, text),
+                log=logger.debug,
+            )
+        except Exception as e:
+            logger.debug("loom relay watcher unavailable: %s", e)
+            return
+        _watchers[sid] = watcher
+        watcher.start()
+
+
+def _stop_watcher(sid: str) -> None:
+    with _watch_lock:
+        watcher = _watchers.pop(sid, None)
+        _session_keys.pop(sid, None)
+    if watcher is not None:
+        watcher.stop()
 
 
 # ── Native tools ─────────────────────────────────────────────────────────────
@@ -222,12 +320,13 @@ def _is_draft_content(content: str) -> bool:
 
 
 def on_session_start(**kw: Any) -> None:
-    """Warm the sidecar asynchronously and register ephemeral relay session."""
+    """Warm the sidecar, register the relay session and start its wake listener."""
     sid = str(kw.get("session_id", "") or "")
     ws = str(kw.get("workspace", "") or kw.get("platform", "") or "")
     logger.debug("loom-hooks: session_start sid=%s", sid or "?")
     _ensure_sidecar_bg()
     if sid:
+        _remember_session_key(sid)
         threading.Thread(
             target=lambda: _sidecar_relay(
                 {"action": "register", "session_id": sid, "host": "hermes", "workspace": ws},
@@ -236,11 +335,17 @@ def on_session_start(**kw: Any) -> None:
             daemon=True,
             name="loom-relay-reg",
         ).start()
+        _ensure_watcher(sid, ws)
 
 
 def pre_llm_call(**kw: Any) -> dict[str, str] | None:
     """Inject LOOM + YiCeNet + ephemeral relay context via sidecar (/pre_llm_call, 0.8s budget)."""
     msg = kw.get("user_message", "")
+    sid = str(kw.get("session_id", "") or "")
+    if sid:
+        # on_session_start fires only for a new session; resumed ones get their listener here.
+        _remember_session_key(sid)
+        _ensure_watcher(sid, str(kw.get("workspace", "") or kw.get("platform", "") or ""))
     if not isinstance(msg, str) or not msg.strip():
         return None
     t0 = time.perf_counter()
@@ -402,19 +507,26 @@ def post_compaction(**kw: Any) -> None:
 
 
 def on_session_end(**kw: Any) -> None:
-    sid = str(kw.get("session_id", "") or "")
-    logger.debug("loom-hooks: session_end sid=%s", sid or "?")
-    if sid:
-        _sidecar_relay({"action": "close", "session_id": sid}, timeout=0.35)
+    """Turn end (Hermes fires this after every turn): the session stays reachable."""
+    logger.debug("loom-hooks: turn end sid=%s", kw.get("session_id") or "?")
 
 
 def on_session_finalize(**kw: Any) -> None:
-    """Deterministic session teardown / reset cleanup for ephemeral relay."""
-    on_session_end(**kw)
+    """Session teardown or reset: stop the wake listener and drop the relay session."""
+    keep = str(kw.get("new_session_id", "") or "")  # a reset's replacement session stays reachable
+    for key in ("session_id", "old_session_id"):
+        sid = str(kw.get(key, "") or "")
+        if sid and sid != keep:
+            _stop_watcher(sid)
+            _sidecar_relay({"action": "close", "session_id": sid}, timeout=0.35)
 
 
 def register(ctx) -> None:
     """Register 10 lifecycle hooks and the LOOM tools; no network or process is started."""
+    global _CTX
+    _CTX = ctx
+    for sid in list(_watchers):
+        _stop_watcher(sid)  # plugin reload: the next hook starts a listener bound to the new ctx
     ctx.register_hook("on_session_start", on_session_start)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("pre_tool_call", pre_tool_call)
